@@ -199,30 +199,47 @@ final class StatusStore: ObservableObject {
         }
     }
 
-    /// 把 ~/Doubao 下还在走 https://github.com 的 remote 换成 SSH。
+    /// 把本机还在走 https://github.com 的 remote 换成 SSH。
+    /// 扫描根与命令行共用 GitRemotes.defaultRoots()（~/Doubao + 常见开发目录），深度 8。
     func fixRemotes() {
         guard !busy else { return }
         busy = true
         statusLine = "扫描仓库…"
         queue.async {
-            let roots = [NSHomeDirectory() + "/Doubao"]
-            let changes = GitRemotes.planFixes(roots: roots)
-            guard !changes.isEmpty else {
+            let roots = GitRemotes.defaultRoots()
+            let survey = GitRemotes.scan(roots: roots)
+            guard !survey.changes.isEmpty else {
                 DispatchQueue.main.async {
                     self.busy = false
-                    self.statusLine = "没有 https remote"
-                    self.detail = "扫描 \(roots.joined(separator: ", "))\n没有需要切换的 remote。"
+                    if survey.total > 0 {
+                        self.statusLine = "已经是 SSH"
+                        self.detail = "扫描 \(roots.joined(separator: "、"))\n"
+                            + "共 \(survey.total) 个仓库，remote 全都已经走 SSH —— 没有需要切的。"
+                    } else {
+                        self.statusLine = "没找到仓库"
+                        self.detail = "扫描 \(roots.joined(separator: "、"))\n一个 Git 仓库都没找到。\n"
+                            + "仓库放在别的盘或目录时，用命令行指定：malu git --scan --path <目录>"
+                    }
                 }
                 return
             }
-            if !SshProbe.check().ok, !SshConfig.isEnabled() {
+            // 切之前先确认 SSH 能通；22 不通就自动走 443 通道，不再硬拦。
+            var sshOK = SshProbe.check().ok
+            if !sshOK, !SshConfig.isEnabled() {
+                if (try? SshConfig.enable()) != nil,
+                   SshProbe.check(host: "ssh.github.com", port: 443).ok {
+                    sshOK = true
+                }
+            }
+            if !sshOK {
                 DispatchQueue.main.async {
                     self.busy = false
-                    self.statusLine = "SSH 不通，先别切"
-                    self.detail = "22 端口不通，切过去也推不上。\n先 malu ssh --over443。"
+                    self.statusLine = "SSH 两条路都不通"
+                    self.detail = "22 与 ssh.github.com:443 都不通，切过去也推不上。\n先换一条网，或点上面的测速换个 IP。"
                 }
                 return
             }
+            let changes = survey.changes
             let fails = GitRemotes.apply(changes)
             let tuned = GitRemotes.tuneGitConfig()
             DispatchQueue.main.async {
@@ -231,6 +248,7 @@ final class StatusStore: ObservableObject {
                 var lines = changes.map {
                     "\((($0.repo as NSString).lastPathComponent)) [\($0.name)]\n  \($0.oldURL)\n  → \($0.newURL)"
                 }
+                if SshConfig.isEnabled() { lines.append("同时已启用 443 通道（22 不通时更稳）") }
                 if !fails.isEmpty { lines.append("失败：\n" + fails.joined(separator: "\n")) }
                 if !tuned.isEmpty { lines.append("慢网保险：\(tuned.joined(separator: ", "))") }
                 lines.append("回滚：git remote set-url <name> <旧URL>")

@@ -51,26 +51,59 @@ public struct RemoteChange {
 }
 
 public enum GitRemotes {
-    public static func findRepos(under root: String, maxDepth: Int = 4) -> [String] {
+    /// 扫描时要跳过的目录（小写、带前后斜杠，按路径子串匹配）。
+    /// 只跳真正的噪音：豆包自己的工作区/沙箱垃圾、系统库、回收站、依赖与构建产物。
+    private static let skipParts: [String] = [
+        "/.doubao/", "/Library/", "/.Trash/", "/node_modules/", "/DerivedData/",
+        "/Pods/", "/.build/", "/.venv/", "/vendor/", "/.git/", "/.gradle/",
+    ]
+
+    /// 找仓库。默认深度 8 —— 因为常见的会话布局是
+    /// `~/Doubao/chats/<日期>/<会话>/<仓库>`，`.git` 在第 5 层；
+    /// 旧的 4 层在真机上会一个都扫不到。
+    public static func findRepos(under root: String, maxDepth: Int = 8) -> [String] {
+        guard FileManager.default.fileExists(atPath: root) else { return [] }
         let r = Shell.run("/usr/bin/find", [
-            root, "-maxdepth", "\(maxDepth)", "-name", ".git",
-            "-not", "-path", "*/node_modules/*", "-prune",
-        ], timeout: 60)
+            root, "-maxdepth", "\(maxDepth)", "-name", ".git", "-prune",
+        ], timeout: 120)
         var dirs: [String] = []
         for line in r.stdout.split(separator: "\n") {
             let p = String(line)
             guard p.hasSuffix("/.git") else { continue }
             var dir = String(p.dropLast(5))
             if dir.hasSuffix("/") { dir = String(dir.dropLast()) }
+            let probe = dir + "/"
+            if skipParts.contains(where: { probe.contains($0) }) { continue }
             dirs.append(dir)
         }
         return dirs
     }
 
-    public static func planFixes(roots: [String], maxDepth: Int = 4) -> [RemoteChange] {
+    /// 默认要扫的根：~/Doubao 必扫，其余常见开发目录存在才加。
+    /// App 与命令行共用这一处，避免两边口径不一致（旧的 App 只看 ~/Doubao）。
+    public static func defaultRoots() -> [String] {
+        let home = NSHomeDirectory()
+        var roots = [home + "/Doubao"]
+        let cwd = FileManager.default.currentDirectoryPath
+        if !cwd.hasPrefix(home) { roots.append(cwd) }
+        for name in ["Documents", "Desktop", "Downloads", "Projects", "Developer", "code", "src"] {
+            let p = home + "/" + name
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue,
+               !roots.contains(p) {
+                roots.append(p)
+            }
+        }
+        return roots
+    }
+
+    /// 扫一遍：同时给出「扫到多少仓库」和「其中多少个 remote 还走 HTTPS」。
+    public static func scan(roots: [String], maxDepth: Int = 8) -> (total: Int, changes: [RemoteChange]) {
+        var total = 0
         var changes: [RemoteChange] = []
         for root in roots {
             for repo in findRepos(under: root, maxDepth: maxDepth) {
+                total += 1
                 let names = Shell.run("/usr/bin/env", ["git", "-C", repo, "remote"]).stdout
                     .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
                     .filter { !$0.isEmpty }
@@ -85,7 +118,11 @@ public enum GitRemotes {
                 }
             }
         }
-        return changes
+        return (total, changes)
+    }
+
+    public static func planFixes(roots: [String], maxDepth: Int = 8) -> [RemoteChange] {
+        scan(roots: roots, maxDepth: maxDepth).changes
     }
 
     @discardableResult

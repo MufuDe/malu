@@ -167,12 +167,57 @@ malu keepnet on --clamshell  # 叠加：连合盖也不睡（要一次密码，�
 2. **顺手清掉失效的托管 IP**：判定失败时，若 hosts 的 malu 段指向一个 443 不通的地址，自动清掉（且不复活旧的手写记录），让系统退回公网 DNS，至少不再白等超时。`malu check` 也会把这条列为问题。
 3. **按网络指纹记结论**：用「网络类型 + 网关 + /24 + SSID」做指纹，把结果（可用 / 443 全断 / 全不通）记进 `~/.config/malu/network-lessons.json`，有效期 45 分钟。同一条网再点修复直接给结论，省两分钟测速和一次密码；换网（换 Wi-Fi、插网线、开热点）指纹变了自动重测。要无视记录：`--force`。
 
+### 1.2.2：切 SSH 之前先找得到仓库
+
+用户反馈"点了切换 SSH 没反应"。根因不是 SSH 不通，而是**根本没扫到仓库**：
+
+- 仓库扫描深度上限是 4 层，而真实布局是 `~/Doubao/chats/<日期>/<会话>/<仓库>`，`.git` 在**第 5 层** —— 一个都扫不到，于是永远显示"没有 https remote"。
+- 命令行还会钻进 `~/.doubao`（豆包自己的沙盒垃圾）和 `~/Library`，扫出无关仓库。
+- App 只扫 `~/Doubao`，命令行扫 `~/Doubao` + 当前目录，两边口径不一致。
+
+1.2.2 改法：
+
+1. **深度 4 → 8**，`~/Doubao/chats/日期/会话/仓库` 这种布局一次扫到，更深的 `repos/xxx/app` 也行。
+2. **明确跳过噪音**：`~/.doubao/`、`~/Library/`、`~/.Trash/`、`node_modules`、`DerivedData`、`Pods`、`.build`、`.venv`、`vendor`、`.gradle`。
+3. **App 与命令行共用 `GitRemotes.defaultRoots()`**：`~/Doubao` 必扫，`~/Documents`、`~/Desktop`、`~/Downloads`、`~/Projects`、`~/Developer`、`~/code`、`~/src` 存在才加。
+4. **"没有 https remote"改成有信息量的结论**：报出扫了几个位置、共几个仓库、是否全都已是 SSH；一个仓都没扫到时直接给出 `malu git --scan --path <目录>` 的出路。
+5. **22 端口不通时不再硬拦**：自动尝试 `ssh.github.com:443`（写入 `~/.ssh/config` 的 malu 段），443 通了就继续切；两条都不通才提示"先换网"。
+
+判断依据很简单：`malu git --scan` 第一行会打印「共扫到 N 个仓库」，N=0 说明位置没覆盖到，加 `--path` 指到实际目录。
+
 ## 在另一台机器上怎么接手
 
 1. `malu check` 看清结论，按上面的表选动作。
 2. **那台机器上有 Edge**：确认 `malu check` 里 `Edge 安全 DNS` 是 `off`，不是就去 `edge://settings/privacy` 关掉。
 3. **Linux 云主机绝不能写 GitHub hosts**：实测那类机器走内网网关（`github.com` → `192.168.255.x`），硬指公网 IP 全部劣化。本工具只在 macOS 上跑。
 4. **`gh` 命令必须带 `-R MufuDe/MyComputer`**，否则会 404 到上游 `iebb/arbor`。
+
+### 新机器一次配好的顺序（照着敲，别跳）
+
+```bash
+# 1. 装（会把 CLI 放进 /usr/local/bin，装完自动跑一次 start）
+sh scripts/install.sh
+
+# 2. 看清这条网该怎么走：Wi-Fi / 热点 / 有线 / 门户 / VPN 结论都在这
+malu start
+
+# 3. 让 git 走 SSH（这是长期最稳的一条；hosts 只在 443 能通时才有意义）
+malu ssh              # 先看 22 和 ssh.github.com:443 通不通
+malu ssh --over443    # 22 不通、或节点没开 22 时才需要
+
+# 4. 把本机还在走 https 的 remote 全换成 SSH
+malu git --scan       # 第一行会打印「共扫到 N 个仓库」，N=0 说明位置没覆盖到
+malu git --fix        # 要扫别的盘：malu git --fix --path /Volumes/xxx/repos
+
+# 5. 验证
+git -C <仓库> remote -v      # 应该是 git@github.com:...
+ssh -T git@github.com       # 应该回 "Hi MufuDe!"
+```
+
+三件事必须同时成立，SSH 才算真的能用：**公钥已加到 GitHub 账号**、**`~/.ssh/known_hosts` 里有 `github.com`（走 443 时还要有 `[ssh.github.com]:443`）**、**remote 用的是 `git@github.com:` 而不是 https**。缺哪一步，`malu ssh` 的输出会直接指出来。
+
+换网（家里 Wi-Fi ↔ 手机热点 ↔ 插网线）不需要重做第 3、4 步，SSH 与 remote 跟网络无关；只需要 `malu start` 看这条网要不要动 hosts。热点下工具默认不写 hosts（IP 段是 `172.20.10.x`，写了只会更慢），这个拦截是对的。
+
 5. 回滚永远是两条：`malu restore`，以及 `ls -t /etc/hosts.malu.bak.*`（每次写入前的完整备份，保留最近 20 份）。
 
 ## 它不做什么

@@ -1,7 +1,7 @@
 import Foundation
 import MaluCore
 
-let version = "1.2.1"
+let version = "1.2.2"
 
 func line(_ s: String = "") { print(s) }
 func pad(_ s: String, _ n: Int) -> String {
@@ -458,19 +458,16 @@ func cmdSsh(over443: Bool, restore: Bool) -> Int32 {
     return direct.ok ? 0 : (via443.ok ? 0 : 1)
 }
 
-func defaultRoots() -> [String] {
-    var roots = [NSHomeDirectory() + "/Doubao"]
-    let cwd = FileManager.default.currentDirectoryPath
-    if !cwd.hasPrefix(NSHomeDirectory() + "/Doubao") { roots.append(cwd) }
-    return roots
-}
+func defaultRoots() -> [String] { GitRemotes.defaultRoots() }
 
 func cmdGit(fix: Bool, path: String?) -> Int32 {
-    let roots = path.map { [$0] } ?? defaultRoots()
-    let changes = GitRemotes.planFixes(roots: roots)
-    line("扫描范围：\(roots.joined(separator: ", "))")
+    let roots = path.map { [$0] } ?? GitRemotes.defaultRoots()
+    let survey = GitRemotes.scan(roots: roots)
+    let changes = survey.changes
+    line("扫描范围：\(roots.joined(separator: "、"))")
+    line("共扫到 \(survey.total) 个仓库。")
     if changes.isEmpty {
-        line("没有走 https://github.com 的 remote。")
+        line("没有一个 remote 还走 https://github.com —— 都已经在走 SSH，不用切。")
         return 0
     }
     line("发现 \(changes.count) 个 remote 走 HTTPS：")
@@ -484,6 +481,18 @@ func cmdGit(fix: Bool, path: String?) -> Int32 {
         return 0
     }
     line("")
+    // 切之前先确认 SSH 能通；22 不通就试 443 通道，两条都不通才警告。
+    var sshOK = SshProbe.check().ok
+    if !sshOK, !SshConfig.isEnabled() {
+        line("22 端口不通，尝试走 ssh.github.com:443…")
+        if (try? SshConfig.enable()) != nil, SshProbe.check(host: "ssh.github.com", port: 443).ok {
+            sshOK = true
+            line("已启用 443 通道（malu ssh --restore 撤销）。")
+        }
+    }
+    if !sshOK {
+        line("⚠︎ SSH 两条路都不通，切过去也推不上。先解决网络，或换一条网再试。")
+    }
     line("改写为 SSH…")
     let fails = GitRemotes.apply(changes)
     for c in changes where !fails.contains(where: { $0.hasPrefix(c.repo) }) {
