@@ -1,0 +1,103 @@
+# 码路 malu
+
+治好 `github.com` 时快时慢的小工具。macOS 菜单栏 App + 同名命令行。
+
+它做的事，是把「GitHub 又连不上了」从"手改 `/etc/hosts`、凭感觉换 IP"，变成**先看清是哪一层出问题，再决定动不动手**。
+
+## 先看清结论，再动手
+
+```sh
+malu check     # 体检：解析 / hosts 是否被系统重读 / 实测速度 / Edge DoH / 22 端口
+malu speed     # 串行测 10 个候选 IP，只测不写
+malu ssh       # 只测 22 端口
+```
+
+`check` 的结论行直接给方向：
+
+| 结论 | 该干什么 |
+|---|---|
+| HTTPS 可用（xx KB/s） | 不用动，或 `malu fix` 换更快的节点 |
+| HTTPS 不可用，SSH 通 | **走 SSH**：`malu git --fix` 把 remote 换成 `git@github.com:`，别折腾 hosts |
+| HTTPS 只剩几 KB/s，SSH 通 | 同上，SSH 更稳 |
+| HTTPS 和 SSH 都不通 | 网络整体阻断，换网络比改 hosts 有效 |
+
+## 为什么长这样：一次真实实测
+
+同一时段、同一台 Mac、手机热点：
+
+| 项目 | 结果 |
+|---|---|
+| 外网基线 | baidu `200` / 0.11s，ping 阿里 DNS 9~15ms |
+| `ssh -T git@github.com` | **秒通**，`Hi MufuDe!` |
+| `api.github.com` | `200` / 0.24s |
+| `curl https://github.com` | 4 个 IP「HTTP 200 但响应体 0 字节」，4 个直接超时，唯一能用的 `140.82.121.4` 只有 **7 KB/s** |
+
+**问题不在"IP 选错"，而在这条网络对 `github.com` 的 443 做了掐断，22 端口完全正常。**
+
+一个直接后果：这种时段浏览器打不开 GitHub 网页，但 `git push` 走 SSH 照样能推。所以工具把"SSH 通不通"当成和"哪个 IP 快"同等重要的一等信息——HTTPS 全废时它不会给你写一条半死的 IP，而是直接建议并帮你切到 SSH。
+
+## 安装
+
+```sh
+sh scripts/install.sh    # 编译 + 打包，弹一次管理员密码，装到 /Applications 与 /usr/local/bin
+```
+
+装完菜单栏多一个图标（「码路」），命令行 `malu` 在 PATH 里。
+
+## 用法
+
+```sh
+malu fix                    # 测速 → 写最快的 IP → 重启解析 → 回读验证（弹一次密码）
+malu apply --ip 1.2.3.4     # 指定 IP
+malu git --scan             # 列出还在走 https://github.com 的 remote
+malu git --fix              # 换成 git@github.com:（打印改动前后 URL，可手工改回）
+malu show                   # 看 malu 管理的 hosts 段 + 当前解析
+malu restore                # 删掉 malu 段，恢复被停用的旧记录
+sudo malu watch --interval 300   # 前台守护，劣化自动换（需 root 才能写 hosts）
+```
+
+菜单栏三个按钮：**一键修复**（测速 + 换 IP）、**仅体检**、**切换 remote 到 SSH**。
+
+自定义候选 IP：`~/.config/malu/candidates.txt`，一行一个，`#` 开头是注释。
+
+## 四件必须做对的事（都是踩过一次才写进代码的）
+
+1. **绝不给人 `github.com` 写 `::1`。**
+   加一条 IPv6 屏蔽会让 mDNSResponder 忽略整条 hosts 记录、退回公网 DNS，表现是"改了完全没反应"。`raw.githubusercontent.com` 相反，那条 `::1` 必须留着——所以本工具只碰 `github.com`，不碰 raw 系列（raw 是被 TLS/SNI 层断的，`curl` 退出码 35，hosts 无解）。
+
+2. **改完 hosts 必须 `killall -9 mDNSResponder`。**
+   `killall -HUP` 在两台 Mac 上都验证过**不生效**。工具每次写完都 `-9`，并且**回读 `dscacheutil` 确认解析真的变了**——只写不验，等于没写。
+
+3. **必须停用历史遗留的重复行。**
+   `/etc/hosts` 里若已有一条 `1.2.3.4 github.com`，再追加新的没用：系统认第一条。工具把旧行改成 `# [malu 已停用] ...`（内容保留，`malu restore` 会还原），而不是傻乎乎地追加。
+
+4. **测速必须串行、必须看 `size_download`。**
+   并发测出来的排名是假的（热点带宽被摊薄）；只看"通/不通"会把"慢到只下了 3KB"当成可用；`--max-time 3` 会把"慢"误判成"截断"（默认 10s）。
+
+浏览器还有自己的一套：Edge 的「安全 DNS」(DoH) 会绕过 hosts 直接查公网；改完 hosts 还要去 `edge://net-internals/#dns` 点 Clear host cache。`malu check` 会读 Edge 的 `Local State` 告诉你 DoH 是不是开着。
+
+## 在另一台机器上怎么接手
+
+1. `malu check` 看清结论，按上面的表选动作。
+2. **那台机器上有 Edge**：确认 `malu check` 里 `Edge 安全 DNS` 是 `off`，不是就去 `edge://settings/privacy` 关掉。
+3. **Linux 云主机绝不能写 GitHub hosts**：实测那类机器走内网网关（`github.com` → `192.168.255.x`），硬指公网 IP 全部劣化。本工具只在 macOS 上跑。
+4. **`gh` 命令必须带 `-R MufuDe/MyComputer`**，否则会 404 到上游 `iebb/arbor`。
+5. 回滚永远是两条：`malu restore`，以及 `ls -t /etc/hosts.malu.bak.*`（每次写入前的完整备份，保留最近 20 份）。
+
+## 它不做什么
+
+- 不碰 `raw.githubusercontent.com` / `cdn.jsdelivr.net` / `raw.gitmirror.com`（TLS 层被断，hosts 无解）
+- 不在服务器/云主机上写 hosts
+- 不替你改 DNS、不装代理、不建 VPN
+- 不常驻后台偷偷改：`watch` 要你自己 `sudo` 起来，App 只在点按钮时动手
+
+## 结构
+
+```
+Sources/MaluCore/   Shell / HostsFile / Probe+Candidates / Net(Ssh+Git+Diagnostics+Applier)
+Sources/malu/       CLI 入口
+Sources/MaluApp/    菜单栏 App（SwiftUI MenuBarExtra）
+scripts/install.sh  编译 + 打包 + 安装
+```
+
+MIT License.

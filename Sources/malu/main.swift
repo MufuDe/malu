@@ -1,0 +1,313 @@
+import Foundation
+import MaluCore
+
+let version = "1.1.0"
+
+func line(_ s: String = "") { print(s) }
+func pad(_ s: String, _ n: Int) -> String {
+    let c = s.count
+    return c >= n ? s : s + String(repeating: " ", count: n - c)
+}
+
+func usage() {
+    line("""
+    码路 malu \(version) — 一条命令治好 github.com 时快时慢
+
+    用法:
+      malu check               体检：解析 / hosts 是否被系统重读 / 实测速度 / Edge DoH / 22 端口
+      malu speed [--timeout N] 串行测所有候选 IP，只测不写
+      malu fix [--timeout N]   测速 → 写最快的 IP → 重启解析 → 验证（弹一次管理员密码）
+      malu apply --ip 1.2.3.4  直接指定 IP 写入
+      malu show                打印 malu 管理的 hosts 段与当前解析
+      malu restore             删掉 malu 段并恢复被停用的旧记录
+      malu ssh                 只测 22 端口能不能通
+      malu git --scan [--path DIR]  列出 remote 还是 https://github.com 的仓库
+      malu git --fix  [--path DIR]  把它们改成 git@github.com:（打印改动前后 URL）
+      malu watch [--interval N] 前台守护，劣化自动换 IP（需 sudo）
+      malu version
+
+    退出码: 0 正常 / 1 有问题 / 2 参数错误
+    """)
+}
+
+func intArg(_ args: [String], _ name: String, default def: Int) -> Int {
+    guard let i = args.firstIndex(of: name), i + 1 < args.count, let v = Int(args[i + 1]) else { return def }
+    return v
+}
+
+func strArg(_ args: [String], _ name: String) -> String? {
+    guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
+    return args[i + 1]
+}
+
+func clock() -> String {
+    let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f.string(from: Date())
+}
+
+func printProbe(_ r: ProbeResult) {
+    if r.ok {
+        line("  \(pad(r.ip, 17)) 延迟 \(pad(r.latencyText, 9)) 吞吐 \(pad(r.speedText, 10)) HTTP \(r.httpCode)")
+    } else {
+        line("  \(pad(r.ip, 17)) 不可用    \(r.note)")
+    }
+}
+
+// MARK: - 子命令
+
+func cmdCheck() -> Int32 {
+    let d = Diagnostics.diagnose()
+    line("=== 码路体检 · \(d.domain) ===")
+    line("malu 托管的 IP      : \(d.hostsManagedIP ?? "（无）")")
+    if !d.hostsLegacyLines.isEmpty {
+        line("hosts 里的手写记录  : \(d.hostsLegacyLines.count) 行（malu 写入时会停用它们，不删）")
+    }
+    line("系统实际解析        : \(d.resolvedIPs.isEmpty ? "（失败）" : d.resolvedIPs.joined(separator: ", "))")
+    let https = d.httpOK ? "OK" : "失败"
+    let total = d.httpTotal > 0 ? String(format: "%.2fs", d.httpTotal) : "-"
+    line("HTTPS 实测          : \(https) HTTP \(d.httpCode)，\(d.httpSpeedText)，\(total)")
+    let df = DateFormatter(); df.dateFormat = "MM-dd HH:mm:ss"
+    line("mDNSResponder 启动  : \(d.mdnsStart.map { df.string(from: $0) } ?? "取不到")")
+    if let h = d.hostsMod { line("/etc/hosts 修改时间  : \(df.string(from: h))") }
+    line("Edge 安全 DNS       : \(d.edgeDoH ?? "未检测到 Edge 配置")")
+    line("git 低速阈值        : \(d.gitLowSpeed ?? "未设置")")
+    line("SSH（22 端口）      : \(d.sshOK ? "通 · \(d.sshDetail)" : "不通 · \(d.sshDetail)")")
+    line("")
+    if !d.verdict.isEmpty { line("结论：\(d.verdict)"); line("") }
+
+    if d.healthy {
+        line("没有发现问题，不用动。")
+        for h in d.hints { line("· \(h)") }
+        return 0
+    }
+    line("发现问题 \(d.issues.count) 条：")
+    for (i, s) in d.issues.enumerated() { line("  \(i + 1). \(s)") }
+    if !d.hints.isEmpty {
+        line("")
+        line("建议：")
+        for h in d.hints { line("  · \(h)") }
+    }
+    return 1
+}
+
+func cmdSpeed(timeout: TimeInterval) -> Int32 {
+    let ips = Candidates.all()
+    line("串行测速 \(ips.count) 个候选（每个最多 \(Int(timeout))s，热点请别同时下载）…")
+    let results = Prober.probeAll(ips, timeout: timeout) { printProbe($0) }
+    line("")
+    guard let best = results.first(where: { $0.ok }) else {
+        let s = SshProbe.check()
+        line("没有可用的 HTTPS 节点。")
+        line(s.ok ? "但 22 端口通（\(s.detail)）→ 走 SSH：`malu git --fix`"
+                  : "22 端口也不通（\(s.detail)）→ 是网络整体阻断，换网络比改 hosts 有效。")
+        return 1
+    }
+    line("最快：\(best.ip)  延迟 \(best.latencyText)  吞吐 \(best.speedText)")
+    let current = HostsFile().currentManagedIP()
+    if current == best.ip {
+        line("hosts 用的就是它，不用改。")
+    } else {
+        line("hosts 现在用 \(current ?? "（无 malu 记录）")，可跑 `malu fix`。")
+    }
+    return 0
+}
+
+func cmdFix(timeout: TimeInterval, dryRun: Bool) -> Int32 {
+    let ips = Candidates.all()
+    line("① 串行测速 \(ips.count) 个候选…")
+    let results = Prober.probeAll(ips, timeout: timeout) { printProbe($0) }
+    guard let best = results.first(where: { $0.ok }) else {
+        line("")
+        let s = SshProbe.check()
+        if s.ok {
+            line("没有可用的 HTTPS 节点，但 22 端口通（\(s.detail)）。")
+            line("换 IP 没用 —— 直接走 SSH：malu git --fix")
+        } else {
+            line("HTTPS 与 SSH 都不通：当前网络整体封住了 GitHub，hosts 无从下手。")
+        }
+        return 1
+    }
+    line("")
+    line("② 选中 \(best.ip)（延迟 \(best.latencyText)，吞吐 \(best.speedText)）")
+    if dryRun { line("--dry-run：不写入。"); return 0 }
+
+    let same = HostsFile().currentManagedIP() == best.ip
+    line(same ? "③ 已是该 IP，只重写并重启解析（弹一次管理员密码）…"
+              : "③ 写入 hosts（弹一次管理员密码）…")
+    do {
+        try Applier.apply(ip: best.ip)
+    } catch {
+        line("   失败：\(error.localizedDescription)")
+        return 1
+    }
+
+    line("④ 验证系统解析…")
+    let v = Applier.verify(expected: best.ip)
+    if v.ok {
+        line("   解析已是 \(best.ip) ✓")
+    } else {
+        let got = v.resolved.isEmpty ? "失败" : v.resolved.joined(separator: ", ")
+        line("   解析仍是 \(got)：mDNSResponder 没重读。试 `sudo killall -9 mDNSResponder`，或重启。")
+        return 1
+    }
+
+    let d = Diagnostics.diagnose()
+    line("⑤ HTTPS 实测：\(d.httpOK ? "OK" : "失败") HTTP \(d.httpCode)，\(d.httpSpeedText)")
+    if !d.issues.isEmpty {
+        line("   仍有 \(d.issues.count) 条：")
+        for s in d.issues { line("   · \(s)") }
+    }
+    line("")
+    line(d.httpOK ? "完成。" : "hosts 已更新但访问仍未恢复：问题在网络侧，不在 hosts。")
+    return d.httpOK ? 0 : 1
+}
+
+func cmdShow() -> Int32 {
+    let hosts = HostsFile()
+    line("=== /etc/hosts 中 malu 管理的段 ===")
+    if let lines = try? hosts.readLines(),
+       let b = lines.firstIndex(of: HostsFile.beginMarker),
+       let e = lines.firstIndex(of: HostsFile.endMarker), b <= e {
+        for l in lines[b...e] { line(l) }
+    } else {
+        line("（没有 malu 段）")
+    }
+    line("")
+    let resolved = Diagnostics.resolve("github.com")
+    line("当前解析：\(resolved.isEmpty ? "失败" : resolved.joined(separator: ", "))")
+    line("最近备份：")
+    let r = Shell.run("/bin/ls", ["-t", "-1", "/etc/"])
+    for b in r.stdout.split(separator: "\n").filter({ $0.hasPrefix("hosts.malu.bak.") }).prefix(5) {
+        line("  /etc/\(b)")
+    }
+    return 0
+}
+
+func cmdRestore() -> Int32 {
+    do {
+        try Applier.restore()
+    } catch {
+        line("恢复失败：\(error.localizedDescription)")
+        return 1
+    }
+    let resolved = Diagnostics.resolve("github.com")
+    line("已删掉 malu 段并恢复旧记录，解析已重启。当前解析："
+         + (resolved.isEmpty ? "失败" : resolved.joined(separator: ", ")))
+    return 0
+}
+
+func cmdSsh() -> Int32 {
+    let s = SshProbe.check()
+    line(s.ok ? "22 端口通：\(s.detail)" : "22 端口不通：\(s.detail)")
+    return s.ok ? 0 : 1
+}
+
+func defaultRoots() -> [String] {
+    var roots = [NSHomeDirectory() + "/Doubao"]
+    let cwd = FileManager.default.currentDirectoryPath
+    if !cwd.hasPrefix(NSHomeDirectory() + "/Doubao") { roots.append(cwd) }
+    return roots
+}
+
+func cmdGit(fix: Bool, path: String?) -> Int32 {
+    let roots = path.map { [$0] } ?? defaultRoots()
+    let changes = GitRemotes.planFixes(roots: roots)
+    line("扫描范围：\(roots.joined(separator: ", "))")
+    if changes.isEmpty {
+        line("没有走 https://github.com 的 remote。")
+        return 0
+    }
+    line("发现 \(changes.count) 个 remote 走 HTTPS：")
+    for c in changes {
+        line("  \(c.repo)")
+        line("    \(c.name): \(c.oldURL)")
+    }
+    guard fix else {
+        line("")
+        line("加 --fix 执行改写。原 URL 已在上面打印，需要时可 `git remote set-url <name> <旧URL>` 改回。")
+        return 0
+    }
+    line("")
+    line("改写为 SSH…")
+    let fails = GitRemotes.apply(changes)
+    for c in changes where !fails.contains(where: { $0.hasPrefix(c.repo) }) {
+        line("  ✓ \(c.repo) [\(c.name)] → \(c.newURL)")
+    }
+    for f in fails { line("  ✗ \(f)") }
+    let tuned = GitRemotes.tuneGitConfig()
+    if !tuned.isEmpty { line("同时设置慢网保险：\(tuned.joined(separator: ", "))") }
+    return fails.isEmpty ? 0 : 1
+}
+
+func cmdWatch(interval: TimeInterval) -> Int32 {
+    if geteuid() != 0 {
+        line("watch 需要 root 才能在劣化时自动改 hosts：sudo malu watch --interval 300")
+        return 2
+    }
+    line("守护启动，每 \(Int(interval))s 复测，Ctrl-C 退出。")
+    var last = HostsFile().currentManagedIP()
+    while true {
+        let cur = last ?? ""
+        let r = Prober.probe(ip: cur.isEmpty ? Candidates.builtin[0] : cur, timeout: 8)
+        if !cur.isEmpty, r.ok, r.speed > 60 * 1024 {
+            line("[\(clock())] \(cur) 正常 \(r.speedText)")
+        } else {
+            line("[\(clock())] \(cur.isEmpty ? "无 IP" : "\(cur) 劣化")，重新测速…")
+            let results = Prober.probeAll(Candidates.all(), timeout: 8)
+            if let best = results.first(where: { $0.ok }) {
+                if best.ip != cur {
+                    line("  换到 \(best.ip)（\(best.speedText)）")
+                    do {
+                        try Applier.apply(ip: best.ip)
+                        last = best.ip
+                        let v = Applier.verify(expected: best.ip)
+                        line(v.ok ? "  解析已验证 ✓" : "  解析未更新，需要 killall -9 mDNSResponder")
+                    } catch {
+                        line("  写入失败：\(error.localizedDescription)")
+                    }
+                } else {
+                    line("  仍是最优，保持不动")
+                }
+            } else {
+                line("  所有候选都不可用，等下一轮")
+            }
+        }
+        Thread.sleep(forTimeInterval: interval)
+    }
+}
+
+// MARK: - 入口
+
+let args = Array(CommandLine.arguments.dropFirst())
+let cmd = args.first ?? "help"
+var code: Int32 = 0
+
+switch cmd {
+case "check":  code = cmdCheck()
+case "speed":  code = cmdSpeed(timeout: TimeInterval(intArg(args, "--timeout", default: 10)))
+case "fix":    code = cmdFix(timeout: TimeInterval(intArg(args, "--timeout", default: 10)),
+                             dryRun: args.contains("--dry-run"))
+case "apply":
+    guard let ip = strArg(args, "--ip") else {
+        line("缺少 --ip，例如: malu apply --ip 20.205.243.166"); exit(2)
+    }
+    do {
+        try Applier.apply(ip: ip)
+        let v = Applier.verify(expected: ip)
+        if v.ok {
+            line("已写入 \(ip)，解析验证通过 ✓"); code = 0
+        } else {
+            let got = v.resolved.isEmpty ? "失败" : v.resolved.joined(separator: ", ")
+            line("已写入 \(ip)，但解析仍是 \(got)，需要 killall -9 mDNSResponder"); code = 1
+        }
+    } catch {
+        line(error.localizedDescription); code = 1
+    }
+case "show":    code = cmdShow()
+case "restore": code = cmdRestore()
+case "ssh":     code = cmdSsh()
+case "git":     code = cmdGit(fix: args.contains("--fix"), path: strArg(args, "--path"))
+case "watch":   code = cmdWatch(interval: TimeInterval(intArg(args, "--interval", default: 300)))
+case "version", "--version", "-v": line("码路 malu \(version)")
+default: usage()
+}
+exit(code)
