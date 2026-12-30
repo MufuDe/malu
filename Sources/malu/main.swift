@@ -1,7 +1,7 @@
 import Foundation
 import MaluCore
 
-let version = "1.1.0"
+let version = "1.2.0"
 
 func line(_ s: String = "") { print(s) }
 func pad(_ s: String, _ n: Int) -> String {
@@ -29,6 +29,13 @@ func usage() {
       malu git --scan [--path DIR]  列出 remote 还是 https://github.com 的仓库
       malu git --fix  [--path DIR]  把它们改成 git@github.com:（打印改动前后 URL）
       malu watch [--interval N] 前台守护，劣化自动换 IP（需 sudo）
+      malu keepnet             熄屏保网：屏幕照常熄，系统别睡（看状态）
+      malu keepnet on [--for 8h] [--clamshell]
+                               本次：熄屏不断网，屏幕再次亮起后自动撤销
+                               --clamshell 连合盖也不睡（要一次管理员密码，退出时还原）
+      malu keepnet always      常驻：登录后一直生效（写一个用户级 LaunchAgent）
+      malu keepnet off [--force]
+                               立刻全收，含合盖策略的还原；--force 连别处起的 caffeinate 一起收
       malu version
 
     退出码: 0 正常 / 1 有问题 / 2 参数错误
@@ -100,6 +107,7 @@ func cmdCheck() -> Int32 {
     line("git 低速阈值        : \(d.gitLowSpeed ?? "未设置")")
     line("SSH（22 端口）      : \(d.sshOK ? "通 · \(d.sshDetail)" : "不通 · \(d.sshDetail)")")
     line("SSH 443 通道        : \(SshConfig.isEnabled() ? "已启用（适合无 22 的节点）" : "未启用")")
+    line("熄屏保网            : \(KeepNet.summaryLine())")
     line("")
     if !d.verdict.isEmpty { line("结论：\(d.verdict)"); line("") }
 
@@ -371,6 +379,97 @@ func cmdWatch(interval: TimeInterval) -> Int32 {
     }
 }
 
+// MARK: - 熄屏保网
+
+/// `--for 8h` / `--for 30m` / `--for 90`（不带单位按小时）
+func hoursArg(_ args: [String]) -> Double {
+    guard let s = strArg(args, "--for") else { return KeepNet.defaultHours }
+    let lower = s.lowercased()
+    if lower.hasSuffix("h"), let v = Double(lower.dropLast()) { return v }
+    if lower.hasSuffix("m"), let v = Double(lower.dropLast()) { return v / 60 }
+    if let v = Double(lower) { return v }
+    return KeepNet.defaultHours
+}
+
+func printKeepNet(_ s: KeepNetStatus) {
+    line("熄屏保网 : \(KeepNet.summaryLine())")
+    if s.holding, let m = s.meta {
+        line("入口     : \(m.owner) · pid \(m.pid.map(String.init) ?? "-") · 兜底 \(m.expiresAt.map { "至 \(KeepNet.clock($0))" } ?? "不设（常驻）")")
+    }
+    if s.holding {
+        line("据此判断 : pmset -g assertions 里确有 caffeinate 握着 PreventUserIdleSystemSleep")
+    }
+    if let hint = KeepNet.batteryHint() { line("提醒     : \(hint)") }
+    if s.clamshell && !s.clamshellPending {
+        line("合盖模式 : 开着（disablesleep=1），malu keepnet off 会一并还原")
+    }
+}
+
+func cmdKeepNet(_ rest: [String]) -> Int32 {
+    let sub = rest.first ?? "status"
+    switch sub {
+    case "status", "show":
+        printKeepNet(KeepNet.status())
+        return 0
+
+    case "on":
+        let mode: KeepNetMode = rest.contains("--always") || rest.contains("always") ? .always : .once
+        let clamshell = rest.contains("--clamshell")
+        let hours = hoursArg(rest)
+        do {
+            let s = try KeepNet.start(mode: mode, hours: hours, clamshell: clamshell, owner: "cli")
+            printKeepNet(s)
+            guard s.holding else { return 1 }
+            if mode == .once {
+                line("")
+                line("提示：命令行没有常驻进程替你盯屏幕，所以这条按「开到我关、或 \(KeepNet.durationText(hours * 3600)) 后到期」算；")
+                line("      要精确的「这一次熄屏」用菜单栏那个开关。")
+            }
+            return 0
+        } catch KeepNetError.cancelled {
+            line("已取消：没有输入管理员密码，合盖策略没有改动。")
+            return 2
+        } catch {
+            line("失败：\(error.localizedDescription)")
+            return 1
+        }
+
+    case "always":
+        do {
+            let s = try KeepNet.start(mode: .always, clamshell: false, owner: "cli")
+            printKeepNet(s); return s.holding ? 0 : 1
+        } catch {
+            line("失败：\(error.localizedDescription)"); return 1
+        }
+
+    case "off":
+        let (s, foreign) = KeepNet.stop(root: true, force: rest.contains("--force"))
+        printKeepNet(s)
+        if !foreign.isEmpty {
+            line("另有 \(foreign.count) 个不是码路启动的 caffeinate 仍在保网（pid \(foreign.map(String.init).joined(separator: ", "))）")
+            line("那是你在别处开的，码路不替你杀；要一并收掉：malu keepnet off --force")
+        }
+        if s.holding {
+            if !foreign.isEmpty && s.meta == nil {
+                line("码路自己的那份已收干净；系统仍不会休眠，是因为上面那个别处起的 caffeinate。")
+                return 0
+            }
+            line("没有收干净：仍有 caffeinate 在跑")
+            return 1
+        }
+        if s.clamshellPending {
+            line("合盖策略仍是 disablesleep=1，还没有还原（缺一次密码）")
+            return 1
+        }
+        line("已恢复系统默认：屏幕熄灭后照常休眠，网络会断。")
+        return 0
+
+    default:
+        line("用法: malu keepnet [status|on [--for 8h] [--clamshell]|always|off]")
+        return 2
+    }
+}
+
 // MARK: - 入口
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -405,6 +504,7 @@ case "restore": code = cmdRestore()
 case "ssh":     code = cmdSsh(over443: args.contains("--over443"), restore: args.contains("--restore"))
 case "git":     code = cmdGit(fix: args.contains("--fix"), path: strArg(args, "--path"))
 case "watch":   code = cmdWatch(interval: TimeInterval(intArg(args, "--interval", default: 300)))
+case "keepnet": code = cmdKeepNet(Array(args.dropFirst()))
 case "version", "--version", "-v": line("码路 malu \(version)")
 default: usage()
 }

@@ -75,6 +75,29 @@ sudo malu watch --interval 300   # 前台守护，劣化自动换（需 root 才
 
 自定义候选 IP：`~/.config/malu/candidates.txt`，一行一个，`#` 开头是注释。
 
+### 熄屏不断网
+
+屏幕照常熄，系统别睡，网就一直连着。默认是**关**——不点就什么都不做。
+
+```sh
+malu keepnet                 # 看状态
+malu keepnet on              # 本次：熄屏不断网，屏幕再次亮起后自动撤销（兜底 12h）
+malu keepnet on --for 8h     # 指定兜底时长
+malu keepnet always          # 常驻：登录后一直生效（用户级 LaunchAgent）
+malu keepnet off             # 立刻全收
+malu keepnet on --clamshell  # 叠加：连合盖也不睡（要一次密码，退出时还原）
+```
+
+菜单栏弹窗里有一个对应的开关「熄屏不断网（本次）」。
+
+几点说清楚：
+
+- **它不改睡眠策略**，只握一个 `caffeinate -i` 的「别空闲睡眠」assertion；进程没了 assert 就没了，不会留下任何系统状态。唯一例外是 `--clamshell`（`pmset -a disablesleep 1`，要密码，关的时候一定还原）。
+- **合盖仍会睡**：Apple Silicon 的合盖睡眠由硬件触发，assertion 拦不住，只有 `disablesleep` 能压住，所以它单独做成要密码的可选项。
+- **电池掉得快**：不休眠就是不休眠，不带装没事。
+- 命令行没有常驻进程盯屏幕，所以 `keepnet on` 是「开到我关、或到期为止」；要精确的「这一次熄屏」，用菜单栏那个开关——它在你屏幕亮起来的那一刻自动收。
+- 机制取舍和验收清单见 [`docs/熄屏保网.md`](docs/熄屏保网.md)。
+
 ## 四件必须做对的事（都是踩过一次才写进代码的）
 
 1. **绝不给人 `github.com` 写 `::1`。**
@@ -125,6 +148,7 @@ sudo malu watch --interval 300   # 前台守护，劣化自动换（需 root 才
 - 不碰 `raw.githubusercontent.com` / `cdn.jsdelivr.net` / `raw.gitmirror.com`（TLS 层被断，hosts 无解）
 - 不在服务器/云主机上写 hosts
 - 不替你改 DNS、不装代理、不建 VPN
+- 不改系统睡眠策略：熄屏保网只握一个可随手收回的 assertion，唯一动 `pmset` 的是你明确点的 `--clamshell`
 - 不常驻后台偷偷改：`watch` 要你自己 `sudo` 起来，App 只在点按钮时动手
 
 ## 结构

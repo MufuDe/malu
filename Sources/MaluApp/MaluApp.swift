@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Combine
+import CoreGraphics
 import MaluCore
 
 // MARK: - 状态
@@ -11,6 +12,15 @@ final class StatusStore: ObservableObject {
     @Published var busy: Bool = false
     @Published var healthy: Bool? = nil
     @Published var networkLine: String = ""
+
+    // 熄屏保网
+    @Published var keepNetOn: Bool = false
+    @Published var keepNetLine: String = "熄屏保网：读取中…"
+    @Published var keepNetWarn: Bool = false
+    private var screenWasAsleep = false
+    /// 本次开关打开后，有没有真的见过「屏幕是熄的」。没有就不收——
+    /// 否则在刚被唤醒的那一刻点开关，会被一个在途的唤醒事件立刻收掉，看着像坏了。
+    private var sawScreenAsleep = false
 
     private let queue = DispatchQueue(label: "malu.work", qos: .userInitiated)
 
@@ -179,6 +189,68 @@ final class StatusStore: ObservableObject {
     func openHosts() {
         NSWorkspace.shared.open(URL(fileURLWithPath: "/etc/hosts"))
     }
+
+    // MARK: 熄屏保网
+
+    /// 状态一律回读系统（pmset -g assertions），不靠内存里那个布尔值。
+    func refreshKeepNet() {
+        queue.async {
+            let s = KeepNet.status()
+            let line = KeepNet.shortLine()
+            let warn = s.clamshellPending
+            DispatchQueue.main.async {
+                self.keepNetOn = s.holding
+                self.keepNetLine = line
+                self.keepNetWarn = warn
+            }
+        }
+    }
+
+    /// 用户点开关——这是用户动作，所以关的时候允许弹一次密码去还原合盖策略。
+    func setKeepNet(_ on: Bool) {
+        guard !busy else { return }
+        busy = true
+        queue.async {
+            var problem: String? = nil
+            do {
+                if on {
+                    _ = try KeepNet.start(mode: .once, owner: "app")
+                } else {
+                    let (s, foreign) = KeepNet.stop(root: true)
+                    if s.holding || s.clamshellPending { problem = "没有收干净" }
+                    else if !foreign.isEmpty { problem = "另有别处起的 caffeinate 仍在保网，码路不替你杀" }
+                }
+            } catch KeepNetError.cancelled {
+                problem = "已取消：没有输入管理员密码，合盖策略没有改动"
+            } catch {
+                problem = error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                self.busy = false
+                if on { self.sawScreenAsleep = false }
+                self.refreshKeepNet()
+                if let p = problem {
+                    self.keepNetLine = p
+                    self.keepNetWarn = true
+                }
+            }
+        }
+    }
+
+    /// 屏幕亮起 = 「这一次熄屏」结束。只收本次模式；常驻是别处的选择，不替人改。
+    /// 这里绝弹密码：非用户动作，合盖模式收不掉就在状态里报「待还原」。
+    func pollScreen() {
+        let asleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        let justWoke = screenWasAsleep && !asleep
+        screenWasAsleep = asleep
+        if asleep { sawScreenAsleep = true }
+        guard justWoke, sawScreenAsleep else { return }
+        guard KeepNet.status().holding,
+              KeepNet.meta()?.mode == KeepNetMode.once.rawValue else { return }
+        _ = KeepNet.stop(root: false)
+        sawScreenAsleep = false
+        refreshKeepNet()
+    }
 }
 
 // MARK: - 菜单栏图标
@@ -250,6 +322,22 @@ struct ContentView: View {
 
             Divider()
 
+            HStack(spacing: 6) {
+                Toggle(isOn: Binding(get: { store.keepNetOn },
+                                    set: { store.setKeepNet($0) })) {
+                    Text("熄屏不断网（本次）").font(.system(size: 12))
+                }
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .disabled(store.busy)
+                Spacer()
+            }
+            Text(store.keepNetLine)
+                .font(.system(size: 10))
+                .foregroundColor(store.keepNetWarn ? .orange : .secondary)
+
+            Divider()
+
             Button(store.busy ? "请稍候…" : "一键修复（测速 + 换 IP）") { store.runFix() }
                 .disabled(store.busy)
             Button("仅体检") { store.runCheck() }
@@ -279,6 +367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = StatusStore()
     private var cancellable: AnyCancellable?
     private var pollTimer: Timer?
+    private var screenTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -302,7 +391,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
         store.runCheck()
+        store.refreshKeepNet()
         startPolling()
+        startScreenPolling()
+    }
+
+    /// 一秒一眼屏幕睡没睡。开销可以忽略，但「亮屏即收」的精度全靠它。
+    private func startScreenPolling() {
+        screenTimer?.invalidate()
+        let t = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.store.pollScreen()
+        }
+        t.tolerance = 0.3
+        RunLoop.main.add(t, forMode: .common)
+        screenTimer = t
+    }
+
+    /// 退出时只收「本次」：常驻是用户在命令行里显式选的，不该被关一次 App 就抹掉。
+    /// 这里不弹密码（非用户动作），合盖模式收不干净会在下次打开时明确报「待还原」。
+    func applicationWillTerminate(_ notification: Notification) {
+        if KeepNet.meta()?.mode == KeepNetMode.once.rawValue {
+            _ = KeepNet.stop(root: false)
+        }
     }
 
     /// 每 60 秒静默问一句「HTTPS 通不通」；只有结论和当前图标不一致时才做完整复核。
