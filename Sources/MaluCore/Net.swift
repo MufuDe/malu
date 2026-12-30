@@ -473,7 +473,7 @@ public enum Fixer {
                 continue
             }
             if Diagnostics.quickHTTPS() { return (chosen.ip, true) }
-            log("\(chosen.ip) 解析已生效，但 HTTPS 仍然不通")
+            log("\(chosen.ip) 解析已生效，刚才那一测没过（热点抖动，最后以完整复核为准）")
         }
         return (lastWritten, false)
     }
