@@ -148,22 +148,23 @@ func cmdFix(timeout: TimeInterval, dryRun: Bool) -> Int32 {
     let same = HostsFile().currentManagedIP() == best.ip
     line(same ? "③ 已是该 IP，只重写并重启解析（弹一次管理员密码）…"
               : "③ 写入 hosts（弹一次管理员密码）…")
+    let written: String?
+    let httpOK: Bool
     do {
-        try Applier.apply(ip: best.ip)
+        let out = try Fixer.applyBest(ranked: results) { line("   " + $0) }
+        written = out.ip
+        httpOK = out.httpOK
     } catch {
         line("   失败：\(error.localizedDescription)")
         return 1
     }
 
     line("④ 验证系统解析…")
-    let v = Applier.verify(expected: best.ip)
-    if v.ok {
-        line("   解析已是 \(best.ip) ✓")
-    } else {
-        let got = v.resolved.isEmpty ? "失败" : v.resolved.joined(separator: ", ")
-        line("   解析仍是 \(got)：mDNSResponder 没重读。试 `sudo killall -9 mDNSResponder`，或重启。")
+    guard let finalIP = written, let v = Optional(Applier.verify(expected: finalIP)), v.ok else {
+        line("   解析没跟上最后一次写入：试 `sudo killall -9 mDNSResponder`，或重启。")
         return 1
     }
+    line("   解析已是 \(finalIP) ✓")
 
     let d = Diagnostics.diagnose()
     line("⑤ HTTPS 实测：\(d.httpOK ? "OK" : "失败") HTTP \(d.httpCode)，\(d.httpSpeedText)")

@@ -70,27 +70,35 @@ final class StatusStore: ObservableObject {
                 self.detail = d
             }
             do {
-                try Applier.apply(ip: best.ip)
+                let out = try Fixer.applyBest(ranked: results) { msg in
+                    DispatchQueue.main.async { self.detail = msg }
+                }
+                guard let finalIP = out.ip else {
+                    DispatchQueue.main.async {
+                        self.busy = false
+                        self.statusLine = "写入失败"
+                    }
+                    return
+                }
+                let v = Applier.verify(expected: finalIP)
+                let d = Diagnostics.diagnose()
+                DispatchQueue.main.async {
+                    self.busy = false
+                    self.healthy = v.ok && d.httpOK
+                    self.statusLine = (v.ok && d.httpOK) ? "已修复：\(finalIP)" : "写入完成但仍有问题"
+                    var lines = ["IP: \(finalIP)  速度: \(d.httpOK ? d.httpSpeedText : "打不开")"]
+                    if !v.ok {
+                        lines.append("解析未更新: " + (v.resolved.isEmpty ? "失败" : v.resolved.joined(separator: ", ")))
+                    }
+                    for i in d.issues { lines.append("· " + i) }
+                    self.detail = lines.joined(separator: "\n")
+                }
             } catch {
                 DispatchQueue.main.async {
                     self.busy = false
                     self.statusLine = "写入失败"
                     self.detail = error.localizedDescription
                 }
-                return
-            }
-            let v = Applier.verify(expected: best.ip)
-            let d = Diagnostics.diagnose()
-            DispatchQueue.main.async {
-                self.busy = false
-                self.healthy = v.ok && d.httpOK
-                self.statusLine = (v.ok && d.httpOK) ? "已修复：\(best.ip)" : "写入完成但仍有问题"
-                var lines = ["IP: \(best.ip)  速度: \(d.httpOK ? d.httpSpeedText : "打不开")"]
-                if !v.ok {
-                    lines.append("解析未更新: " + (v.resolved.isEmpty ? "失败" : v.resolved.joined(separator: ", ")))
-                }
-                for i in d.issues { lines.append("· " + i) }
-                self.detail = lines.joined(separator: "\n")
             }
         }
     }

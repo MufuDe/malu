@@ -443,3 +443,38 @@ public enum Applier {
         return (false, resolved)
     }
 }
+
+// MARK: - 写入后易主：热点下"测速那一秒是好的"很常见，写进去就废
+
+public enum Fixer {
+    /// 依次写入排过序的候选，写完就实测一次 HTTPS；刚写进去就失效的，自动换下一个再试。
+    /// 返回最终写入的 IP，以及写完复测是否真的通。
+    public static func applyBest(ranked: [ProbeResult],
+                                 maxAttempts: Int = 2,
+                                 log: @escaping (String) -> Void) throws -> (ip: String?, httpOK: Bool) {
+        var tried = Set<String>()
+        var lastWritten: String?
+        for attempt in 0..<maxAttempts {
+            let pick: ProbeResult?
+            if attempt == 0 {
+                pick = ranked.first { $0.ok && !tried.contains($0.ip) }
+            } else {
+                let rest = ranked.map(\.ip).filter { !tried.contains($0) }
+                guard !rest.isEmpty else { return (lastWritten, false) }
+                log("刚才那个节点刚写进去就失效了（热点常见）。\n复测剩下 \(rest.count) 个候选，挑一个此刻真通的…（再弹一次密码）")
+                pick = Prober.probeAll(rest, timeout: 6).first { $0.ok }
+            }
+            guard let chosen = pick else { return (lastWritten, false) }
+            tried.insert(chosen.ip)
+            try Applier.apply(ip: chosen.ip)
+            lastWritten = chosen.ip
+            guard Applier.verify(expected: chosen.ip).ok else {
+                log("\(chosen.ip) 写进去了，但系统解析没跟上")
+                continue
+            }
+            if Diagnostics.quickHTTPS() { return (chosen.ip, true) }
+            log("\(chosen.ip) 解析已生效，但 HTTPS 仍然不通")
+        }
+        return (lastWritten, false)
+    }
+}

@@ -85,6 +85,8 @@ sudo malu watch --interval 300   # 前台守护，劣化自动换（需 root 才
 
 浏览器还有自己的一套：Edge 的「安全 DNS」(DoH) 会绕过 hosts 直接查公网；改完 hosts 还要去 `edge://net-internals/#dns` 点 Clear host cache。`malu check` 会读 Edge 的 `Local State` 告诉你 DoH 是不是开着。
 
+5. **写完必须再看一眼真通不通**：热点下常见"测速那一秒是好的，写进 hosts 就废了"（2026-12-30 实测：`20.200.245.247` 测 357 KB/s，写入 5 秒后 443 无响应）。所以 `malu fix` 写完会自己再打一次 HTTPS，不通就复测剩下的候选、换一个再写（最多两次，会再弹一次密码）。
+
 ## 在另一台机器上怎么接手
 
 1. `malu check` 看清结论，按上面的表选动作。
