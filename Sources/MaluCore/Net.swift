@@ -263,6 +263,26 @@ public enum Diagnostics {
         return v.isEmpty ? nil : v
     }
 
+    /// 轻量探测：只问一句「HTTPS 现在通不通」，供菜单栏定时刷新用（不测 SSH、不读 Edge 配置）。
+    public static func quickHTTPS(domain: String = "github.com", timeout: Int = 6) -> Bool {
+        let r = Shell.run("/usr/bin/curl", [
+            "-sS", "-o", "/dev/null",
+            "--max-time", "\(timeout)", "--connect-timeout", "4",
+            "-w", "code=%{http_code} size=%{size_download}",
+            "https://\(domain)/",
+        ], timeout: Double(timeout + 4))
+        guard let line = r.stdout.split(separator: "\n").first(where: { $0.hasPrefix("code=") }) else { return false }
+        var code = 0
+        var size = 0
+        for kv in line.split(separator: " ") {
+            let p = kv.split(separator: "=", maxSplits: 1).map(String.init)
+            guard p.count == 2 else { continue }
+            if p[0] == "code" { code = Int(p[1]) ?? 0 }
+            if p[0] == "size" { size = Int(Double(p[1]) ?? 0) }
+        }
+        return (200..<400).contains(code) && size > 0
+    }
+
     public static func diagnose(domain: String = "github.com") -> Diagnosis {
         var d = Diagnosis()
         d.domain = domain

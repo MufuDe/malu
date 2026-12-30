@@ -228,6 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let popover = NSPopover()
     private let store = StatusStore()
     private var cancellable: AnyCancellable?
+    private var pollTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -251,6 +252,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
         store.runCheck()
+        startPolling()
+    }
+
+    /// 每 60 秒静默问一句「HTTPS 通不通」；只有结论和当前图标不一致时才做完整复核。
+    /// 否则热点一恢复，图标还停在启动时那个三角，用户以为工具坏了。
+    private func startPolling() {
+        pollTimer?.invalidate()
+        let t = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.pollOnce()
+        }
+        t.tolerance = 15
+        RunLoop.main.add(t, forMode: .common)
+        pollTimer = t
+    }
+
+    private func pollOnce() {
+        guard !store.busy else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let ok = Diagnostics.quickHTTPS()
+            DispatchQueue.main.async {
+                if self.store.healthy != ok { self.store.runCheck() }
+            }
+        }
     }
 
     @objc private func togglePopover() {
