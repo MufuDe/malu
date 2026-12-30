@@ -39,7 +39,12 @@ malu ssh       # 只测 22 端口
 ## 安装
 
 ```sh
-sh scripts/install.sh    # 编译 + 打包，弹一次管理员密码，装到 /Applications 与 /usr/local/bin
+# 代码已经在这台机器上：
+sh scripts/install.sh        # 编译 + 打包，弹一次管理员密码，装到 /Applications 与 /usr/local/bin
+
+# 一台全新的 Mac（不用 U 盘）：先克隆再装，脚本会自动处理 22 不通 → ssh.github.com:443
+git clone git@github.com:MufuDe/malu.git ~/Doubao/tools/malu \
+  && sh ~/Doubao/tools/malu/scripts/bootstrap.sh
 ```
 
 装完菜单栏多一个图标（「码路」），命令行 `malu` 在 PATH 里。
