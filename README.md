@@ -105,8 +105,17 @@ sudo malu watch --interval 300   # 前台守护，劣化自动换（需 root 才
 ```
 Sources/MaluCore/   Shell / HostsFile / Probe+Candidates / Net(Ssh+Git+Diagnostics+Applier)
 Sources/malu/       CLI 入口
-Sources/MaluApp/    菜单栏 App（SwiftUI MenuBarExtra）
+Sources/MaluApp/    菜单栏 App（NSStatusItem + NSPopover，正常时角标打勾）
 scripts/install.sh  编译 + 打包 + 安装
 ```
+
+## 打赏
+
+它帮你省下的那几次重试，大概比一杯咖啡值钱；金额随意，不打赏也照常使用，功能没有任何差别。
+
+<table>
+<tr><td align="center"><img src="assets/tip-alipay.jpg" width="200"><br>支付宝</td>
+<td align="center"><img src="assets/tip-wechat.jpg" width="200"><br>微信</td></tr>
+</table>
 
 MIT License.
