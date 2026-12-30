@@ -140,4 +140,10 @@ scripts/install.sh  编译 + 打包 + 安装
 <td align="center"><img src="assets/tip-wechat.jpg" width="200"><br>微信</td></tr>
 </table>
 
-MIT License.
+## 许可证与分发
+
+源码公开，但**不是开源许可**：个人、非商业、在本机使用免费；**禁止商业使用、禁止任何形式的再分发与改名发布**。全文见 [LICENSE](LICENSE)。
+
+- 官方唯一来源：`https://github.com/MufuDe/malu`
+- 本项目**不发布预编译包**。想用就自己克隆编译（`scripts/bootstrap.sh` 一条命令）。这不是为了藏什么——真要让人读懂，这几百行源码本来就是公开的；而是让"改个名字、换个图标就拿去发"的成本，不低于自己写一个。
+- 遇到别处下载的"码路 / malu"，那不是这个项目，出问题别找这里。

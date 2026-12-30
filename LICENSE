@@ -1,0 +1,53 @@
+码路（malu）· 专有许可协议
+Copyright © 2026 MufuDe（陈德川）. All rights reserved. 保留所有权利。
+
+本仓库把源代码公开，是为了让人能看清它到底对系统做了什么、能自己在本机编译使用。
+公开源代码，不等于放弃版权，也不等于允许任何人拿去再发布。本许可**不是** OSI 定义的开源许可。
+
+一、允许做的事（无需另行申请）
+
+1. 在本人的电脑上安装、运行本软件，用于个人、非商业目的。
+2. 阅读、学习本仓库的源代码。
+3. 为个人非商业使用，在本人电脑上修改源码并自行编译使用。
+
+二、禁止做的事（未经版权持有人书面许可）
+
+1. **商业使用**：包括但不限于在公司或其他组织内部用于生产经营、作为服务对外提供（SaaS）、
+   随硬件或软件产品捆绑销售、以付费或广告形式分发。
+2. **再分发**：以任何形式发布、转载、镜像、上传至应用商店或软件下载站、打包进其他产品，
+   无论是否收费、无论是否修改。
+3. **发布修改版或派生作品**：包括改名、换图标、去除或替换署名、去掉界面中的来源标识后发布。
+4. 移除、篡改本许可文件、源代码中的版权声明，或应用内的版权与来源标识。
+5. 将本软件或其源码用于训练、微调任何机器学习模型并对外发布其产出。
+
+三、署名
+
+任何经许可的引用、介绍、评测或二次使用，须注明来源：
+https://github.com/MufuDe/malu ，作者 MufuDe。
+
+四、官方来源与"盗版"的界定
+
+本项目的唯一官方来源是 https://github.com/MufuDe/malu 。
+任何不在该地址发布、却又自称"码路 / malu"或使用本项目图标、界面、文案的版本，
+均属未经授权的再分发，版权持有人保留追究责任的权利。
+
+五、无担保
+
+本软件按"现状"提供，不附带任何明示或暗示的担保，包括但不限于适销性、特定用途适用性
+与不侵权的担保。因使用本软件造成的任何直接或间接损失，作者不承担责任。
+本软件会修改系统的 /etc/hosts 与 ~/.ssh/config，使用前请自行阅读文档并承担相应风险。
+
+六、违约
+
+违反上述任一条款，本许可授予你的全部权利立即自动终止。版权持有人保留通过法律途径
+追究侵权责任的权利。
+
+---
+
+English summary (the Chinese text above prevails):
+
+Source code is published for inspection and personal, non-commercial local use only.
+Commercial use, redistribution in any form, publishing modified or rebranded versions,
+and removing copyright or source notices are NOT permitted without written permission.
+The only official source is https://github.com/MufuDe/malu .
+Provided "as is", without warranty of any kind. This is NOT an OSI-approved open source license.

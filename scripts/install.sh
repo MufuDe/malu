@@ -34,6 +34,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSHumanReadableCopyright</key><string>© 2026 MufuDe · 个人非商业使用 · 官方来源 github.com/MufuDe/malu</string>
+    <key>MaluOfficialSource</key><string>https://github.com/MufuDe/malu</string>
 </dict>
 </plist>
 PLIST
