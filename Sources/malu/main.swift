@@ -14,9 +14,12 @@ func usage() {
     码路 malu \(version) — 一条命令治好 github.com 时快时慢
 
     用法:
-      malu check               体检：解析 / hosts 是否被系统重读 / 实测速度 / Edge DoH / 22 端口
+      malu net                 看当前是什么网（热点/Wi-Fi/有线/门户/VPN）以及该走哪条路
+      malu check               体检：网络类型 / 解析 / hosts 是否被系统重读 / 实测速度 / Edge DoH / 22 端口
       malu speed [--timeout N] 串行测所有候选 IP，只测不写
-      malu fix [--timeout N]   测速 → 写最快的 IP → 重启解析 → 验证（弹一次管理员密码）
+      malu fix [--timeout N] [--force]
+                               测速 → 写最快的 IP → 重启解析 → 验证（弹一次管理员密码）
+                               热点/门户/VPN 下会先拦住你，--force 才硬测
       malu apply --ip 1.2.3.4  直接指定 IP 写入
       malu show                打印 malu 管理的 hosts 段与当前解析
       malu restore             删掉 malu 段并恢复被停用的旧记录
@@ -56,9 +59,32 @@ func printProbe(_ r: ProbeResult) {
 
 // MARK: - 子命令
 
+func cmdNet() -> Int32 {
+    let p = NetworkProfile.detect()
+    let a = NetworkStrategy.advise(p)
+    line("=== 当前网络 ===")
+    line("类型       : \(p.kind.rawValue)")
+    line("接口       : " + (p.interface.isEmpty ? "（没有默认路由，可能没联网）"
+                                          : "\(p.interface) · \(p.hardwarePort.isEmpty ? "未知端口" : p.hardwarePort) · 本机 \(p.localIP)"))
+    line("网关       : \(p.gateway.isEmpty ? "（无）" : p.gateway)")
+    if !p.ssid.isEmpty { line("SSID       : \(p.ssid)") }
+    line("强制门户   : \(p.captivePortal ? "有 —— 先开浏览器把登录页过掉" : "无")")
+    line("VPN        : \(p.vpnActive ? "接管了默认路由" : "未接管")")
+    line("系统代理   : \(p.proxied ? "开着" : "关着")")
+    line("此刻 HTTPS : " + (Diagnostics.quickHTTPS() ? "通" : "不通"))
+    line("")
+    line("=== 该怎么办 ===")
+    line("· \(a.headline)")
+    for n in a.notes { line("· \(n)") }
+    return 0
+}
+
 func cmdCheck() -> Int32 {
     let d = Diagnostics.diagnose()
     line("=== 码路体检 · \(d.domain) ===")
+    let np = NetworkProfile.detect()
+    line("当前网络            : \(np.summary)" + (np.captivePortal ? " · 有强制门户，先登录" : "")
+         + (np.vpnActive ? " · VPN 接管中" : "") + (np.proxied ? " · 代理开着" : ""))
     line("malu 托管的 IP      : \(d.hostsManagedIP ?? "（无）")")
     if !d.hostsLegacyLines.isEmpty {
         line("hosts 里的手写记录  : \(d.hostsLegacyLines.count) 行（malu 写入时会停用它们，不删）")
@@ -114,7 +140,30 @@ func cmdSpeed(timeout: TimeInterval) -> Int32 {
     return 0
 }
 
-func cmdFix(timeout: TimeInterval, dryRun: Bool) -> Int32 {
+func cmdFix(timeout: TimeInterval, dryRun: Bool, force: Bool = false) -> Int32 {
+    let np = NetworkProfile.detect()
+    let advice = NetworkStrategy.advise(np)
+    line("网络：\(np.summary)")
+    if advice.skipHostsProbing && !force && !dryRun {
+        line("先说方向：\(advice.headline)")
+        for n in advice.notes { line("  · \(n)") }
+        if Diagnostics.quickHTTPS() {
+            line("")
+            line("不过此刻 HTTPS 实测是通的 —— 不用动 hosts，先用着。")
+            return 0
+        }
+        if advice.preferSSH {
+            let s = SshProbe.check()
+            line("")
+            line(s.ok
+                 ? "SSH 是通的（\(s.detail)）：`malu ssh --over443` 然后 `malu git --fix`，收工。"
+                 : "SSH 也不通：这条网整体够不到 GitHub，换网络比改 hosts 有效。")
+        }
+        return 1
+    }
+    if advice.skipHostsProbing && (force || dryRun) {
+        line("（按你的要求跳过网络判断，强行测速）")
+    }
     let ips = Candidates.all()
     line("① 串行测速 \(ips.count) 个候选…")
     let results = Prober.probeAll(ips, timeout: timeout) { printProbe($0) }
@@ -149,11 +198,9 @@ func cmdFix(timeout: TimeInterval, dryRun: Bool) -> Int32 {
     line(same ? "③ 已是该 IP，只重写并重启解析（弹一次管理员密码）…"
               : "③ 写入 hosts（弹一次管理员密码）…")
     let written: String?
-    let httpOK: Bool
     do {
         let out = try Fixer.applyBest(ranked: results) { line("   " + $0) }
         written = out.ip
-        httpOK = out.httpOK
     } catch {
         line("   失败：\(error.localizedDescription)")
         return 1
@@ -333,8 +380,10 @@ var code: Int32 = 0
 switch cmd {
 case "check":  code = cmdCheck()
 case "speed":  code = cmdSpeed(timeout: TimeInterval(intArg(args, "--timeout", default: 10)))
+case "net":    code = cmdNet()
 case "fix":    code = cmdFix(timeout: TimeInterval(intArg(args, "--timeout", default: 10)),
-                             dryRun: args.contains("--dry-run"))
+                             dryRun: args.contains("--dry-run"),
+                             force: args.contains("--force"))
 case "apply":
     guard let ip = strArg(args, "--ip") else {
         line("缺少 --ip，例如: malu apply --ip 20.205.243.166"); exit(2)

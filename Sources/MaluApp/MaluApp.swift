@@ -10,6 +10,7 @@ final class StatusStore: ObservableObject {
     @Published var detail: String = ""
     @Published var busy: Bool = false
     @Published var healthy: Bool? = nil
+    @Published var networkLine: String = ""
 
     private let queue = DispatchQueue(label: "malu.work", qos: .userInitiated)
 
@@ -19,8 +20,13 @@ final class StatusStore: ObservableObject {
         statusLine = "检查中…"
         detail = ""
         queue.async {
+            let np = NetworkProfile.detect()
             let d = Diagnostics.diagnose()
             var lines: [String] = []
+            lines.append("网络: " + np.summary
+                         + (np.captivePortal ? " · 有门户" : "")
+                         + (np.vpnActive ? " · VPN 接管中" : "")
+                         + (np.proxied ? " · 代理开着" : ""))
             lines.append("解析: " + (d.resolvedIPs.isEmpty ? "失败" : d.resolvedIPs.joined(separator: ", ")))
             lines.append("速度: " + (d.httpOK ? d.httpSpeedText : "打不开"))
             lines.append("SSH : " + (d.sshOK ? "通（\(d.sshDetail)）" : "不通"))
@@ -30,6 +36,7 @@ final class StatusStore: ObservableObject {
             for i in d.issues { lines.append("· " + i) }
             DispatchQueue.main.async {
                 self.busy = false
+                self.networkLine = np.summary
                 self.healthy = d.healthy
                 self.statusLine = d.healthy ? "正常" : "\(d.issues.count) 个问题"
                 self.detail = lines.joined(separator: "\n")
@@ -43,6 +50,32 @@ final class StatusStore: ObservableObject {
         statusLine = "测速中…"
         detail = ""
         queue.async {
+            // 先认清是什么网：热点/门户/VPN 下测速换 IP 是白折腾，直接给方向，省两分钟和一次密码
+            let np = NetworkProfile.detect()
+            let advice = NetworkStrategy.advise(np)
+            if advice.skipHostsProbing {
+                let httpNow = Diagnostics.quickHTTPS()
+                let ssh = advice.preferSSH ? SshProbe.check() : nil
+                DispatchQueue.main.async {
+                    self.busy = false
+                    self.networkLine = np.summary
+                    if httpNow {
+                        self.healthy = true
+                        self.statusLine = "现在通着，不用动 hosts"
+                        self.detail = "网络：\(np.summary)\n此刻 HTTPS 实测是通的，先这么用。"
+                    } else {
+                        self.healthy = false
+                        self.statusLine = advice.headline
+                        var d = "网络：\(np.summary)\n\n"
+                        d += advice.notes.joined(separator: "\n")
+                        if let ssh = ssh {
+                            d += "\n\nSSH：" + (ssh.ok ? "通（\(ssh.detail)）→ 点下面的「切换 remote 到 SSH」" : "也不通，换网络更有效")
+                        }
+                        self.detail = d
+                    }
+                }
+                return
+            }
             let results = Prober.probeAll(Candidates.all(), timeout: 8)
             guard let best = results.first(where: { $0.ok }) else {
                 let s = SshProbe.check()
@@ -202,6 +235,11 @@ struct ContentView: View {
             Text("码路 · GitHub 通路检查与修复")
                 .font(.system(size: 10))
                 .foregroundColor(.secondary)
+            if !store.networkLine.isEmpty {
+                Text("网络：" + store.networkLine)
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            }
 
             if !store.detail.isEmpty {
                 Text(store.detail)
