@@ -11,14 +11,16 @@ public struct SshStatus {
 }
 
 public enum SshProbe {
-    public static func check(host: String = "github.com", timeout: TimeInterval = 8) -> SshStatus {
-        let r = Shell.run("/usr/bin/ssh", [
-            "-T",
-            "-o", "BatchMode=yes",
-            "-o", "StrictHostKeyChecking=accept-new",
-            "-o", "ConnectTimeout=\(Int(timeout))",
-            "git@\(host)",
-        ], timeout: timeout + 5)
+    public static func check(host: String = "github.com",
+                             timeout: TimeInterval = 8,
+                             port: Int = 22) -> SshStatus {
+        var args = ["-T",
+                    "-o", "BatchMode=yes",
+                    "-o", "StrictHostKeyChecking=accept-new",
+                    "-o", "ConnectTimeout=\(Int(timeout))"]
+        if port != 22 { args += ["-p", "\(port)"] }
+        args.append("git@\(host)")
+        let r = Shell.run("/usr/bin/ssh", args, timeout: timeout + 5)
 
         let out = r.stdout + r.stderr
         if out.contains("successfully authenticated") {
@@ -112,6 +114,69 @@ public enum GitRemotes {
             }
         }
         return applied
+    }
+}
+
+// MARK: - 端口与 SSH 配置
+
+public enum Ports {
+    /// 端口是否开放（nc 建连探测，不登录、不认证）。
+    public static func open(_ ip: String, _ port: Int = 22, timeout: Int = 4) -> Bool {
+        Shell.run("/usr/bin/nc", ["-z", "-G", "\(timeout)", ip, "\(port)"],
+                  timeout: TimeInterval(timeout + 3)).ok
+    }
+}
+
+/// 让 `github.com` 的 SSH 走 ssh.github.com:443。
+///
+/// 为什么需要：GitHub 各边缘节点给不给 22 端口并不一致（实测 140.82.121.3 没有 22、
+/// 20.205.243.166 有）。而 hosts 里的 github.com 记录同时决定 HTTPS 和 SSH 的去向，
+/// 一旦选中一个没有 22 的节点，就会出现"网页通了、git push 却废了"。
+/// GitHub 官方提供了 443 端口的 SSH 入口，走它就不受节点差异影响。
+public enum SshConfig {
+    public static let begin = "# >>> malu ssh443 >>>"
+    public static let end = "# >>> end malu ssh443 >>>"
+
+    public static var path: String { NSHomeDirectory() + "/.ssh/config" }
+
+    public static func isEnabled() -> Bool {
+        guard let s = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
+        return s.contains(begin)
+    }
+
+    public static func enable() throws {
+        var text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+        if text.contains(begin) { return }
+        if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" }
+        if !text.isEmpty { text += "\n" }
+        text += """
+        \(begin)
+        # 由 malu 写入：22 端口不通或节点未开放 SSH 时，让 git 走 443。
+        # 删除本段即可回滚（或 malu ssh --restore）。
+        Host github.com
+            HostName ssh.github.com
+            Port 443
+            User git
+            ServerAliveInterval 30
+        \(end)
+
+        """
+        let dir = (path as NSString).deletingLastPathComponent
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try text.write(toFile: path, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+    }
+
+    @discardableResult
+    public static func disable() throws -> Bool {
+        guard var text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
+        guard let b = text.range(of: begin), let e = text.range(of: end) else { return false }
+        var tail = text[e.upperBound...]
+        if tail.hasPrefix("\n") { tail = tail.dropFirst() }
+        text = String(text[..<b.lowerBound]) + tail
+        try text.write(toFile: path, atomically: true, encoding: .utf8)
+        return true
     }
 }
 

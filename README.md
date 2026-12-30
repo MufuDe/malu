@@ -51,6 +51,9 @@ malu fix                    # 测速 → 写最快的 IP → 重启解析 → �
 malu apply --ip 1.2.3.4     # 指定 IP
 malu git --scan             # 列出还在走 https://github.com 的 remote
 malu git --fix              # 换成 git@github.com:（打印改动前后 URL，可手工改回）
+malu ssh                    # 同时测 github.com:22 与 ssh.github.com:443
+malu ssh --over443          # 让 git 走 ssh.github.com:443（节点没开 22 时用）
+malu ssh --restore          # 撤销上面这条配置
 malu show                   # 看 malu 管理的 hosts 段 + 当前解析
 malu restore                # 删掉 malu 段，恢复被停用的旧记录
 sudo malu watch --interval 300   # 前台守护，劣化自动换（需 root 才能写 hosts）
@@ -73,6 +76,10 @@ sudo malu watch --interval 300   # 前台守护，劣化自动换（需 root 才
 
 4. **测速必须串行、必须看 `size_download`。**
    并发测出来的排名是假的（热点带宽被摊薄）；只看"通/不通"会把"慢到只下了 3KB"当成可用；`--max-time 3` 会把"慢"误判成"截断"（默认 10s）。
+
+5. **选 IP 时必须一起看 22 端口。**
+   hosts 里那条 `github.com` 记录**同时决定 HTTPS 和 SSH 的去向**。而 GitHub 各边缘节点给不给 22 并不一致：实测 `140.82.121.3` 没有 22、`20.205.243.166` 有。只按 443 吞吐选 IP，就会出现"网页通了、`git push` 反而废了"。
+   所以 `malu fix` 会在写入前探一下该节点的 22，没有就提示；彻底的办法是 **`malu ssh --over443`**——GitHub 官方的 443 端口 SSH 入口，走它就不受节点差异影响（`malu ssh --restore` 回滚）。
 
 浏览器还有自己的一套：Edge 的「安全 DNS」(DoH) 会绕过 hosts 直接查公网；改完 hosts 还要去 `edge://net-internals/#dns` 点 Clear host cache。`malu check` 会读 Edge 的 `Local State` 告诉你 DoH 是不是开着。
 

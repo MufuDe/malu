@@ -20,7 +20,9 @@ func usage() {
       malu apply --ip 1.2.3.4  直接指定 IP 写入
       malu show                打印 malu 管理的 hosts 段与当前解析
       malu restore             删掉 malu 段并恢复被停用的旧记录
-      malu ssh                 只测 22 端口能不能通
+      malu ssh                 测 22 端口与 ssh.github.com:443 两条路
+      malu ssh --over443       让 git 走 ssh.github.com:443（节点没开 22 时用）
+      malu ssh --restore       撤销上面这条配置
       malu git --scan [--path DIR]  列出 remote 还是 https://github.com 的仓库
       malu git --fix  [--path DIR]  把它们改成 git@github.com:（打印改动前后 URL）
       malu watch [--interval N] 前台守护，劣化自动换 IP（需 sudo）
@@ -71,6 +73,7 @@ func cmdCheck() -> Int32 {
     line("Edge 安全 DNS       : \(d.edgeDoH ?? "未检测到 Edge 配置")")
     line("git 低速阈值        : \(d.gitLowSpeed ?? "未设置")")
     line("SSH（22 端口）      : \(d.sshOK ? "通 · \(d.sshDetail)" : "不通 · \(d.sshDetail)")")
+    line("SSH 443 通道        : \(SshConfig.isEnabled() ? "已启用（适合无 22 的节点）" : "未启用")")
     line("")
     if !d.verdict.isEmpty { line("结论：\(d.verdict)"); line("") }
 
@@ -128,6 +131,18 @@ func cmdFix(timeout: TimeInterval, dryRun: Bool) -> Int32 {
     }
     line("")
     line("② 选中 \(best.ip)（延迟 \(best.latencyText)，吞吐 \(best.speedText)）")
+
+    // 关键一步：hosts 记录同时决定 HTTPS 和 SSH 的去向。
+    // 有些边缘节点根本没开 22（实测 140.82.121.3），只按 443 选就会把 git push 弄死。
+    let has22 = Ports.open(best.ip, 22)
+    if !has22 {
+        if SshConfig.isEnabled() {
+            line("   · 该节点没有 22 端口，但 SSH 已配成走 443，git 不受影响")
+        } else {
+            line("   ⚠︎ 该节点没有开放 22 端口：换成它以后 git push（走 github.com:22）会失败。")
+            line("     先执行 `malu ssh --over443`，让 SSH 改用 ssh.github.com:443。")
+        }
+    }
     if dryRun { line("--dry-run：不写入。"); return 0 }
 
     let same = HostsFile().currentManagedIP() == best.ip
@@ -195,10 +210,43 @@ func cmdRestore() -> Int32 {
     return 0
 }
 
-func cmdSsh() -> Int32 {
-    let s = SshProbe.check()
-    line(s.ok ? "22 端口通：\(s.detail)" : "22 端口不通：\(s.detail)")
-    return s.ok ? 0 : 1
+func cmdSsh(over443: Bool, restore: Bool) -> Int32 {
+    if restore {
+        do {
+            let removed = try SshConfig.disable()
+            line(removed ? "已删除 malu 的 SSH 443 配置段。" : "没有找到 malu 的配置段。")
+        } catch {
+            line("删除失败：\(error.localizedDescription)")
+            return 1
+        }
+        return 0
+    }
+
+    if over443 {
+        do {
+            try SshConfig.enable()
+            line("已写入 ~/.ssh/config：github.com → ssh.github.com:443")
+        } catch {
+            line("写入失败：\(error.localizedDescription)")
+            return 1
+        }
+        let s = SshProbe.check(timeout: 12)
+        line(s.ok ? "验证：走 443 的 SSH 已通（\(s.detail)）" : "验证失败：\(s.detail)")
+        return s.ok ? 0 : 1
+    }
+
+    // 默认：把两条路都测一遍
+    let direct = SshProbe.check(timeout: 8)
+    let via443 = SshProbe.check(host: "ssh.github.com", timeout: 8, port: 443)
+    line("22 端口（github.com:22）      : \(direct.ok ? "通 · \(direct.detail)" : "不通 · \(direct.detail)")")
+    line("443 端口（ssh.github.com:443）: \(via443.ok ? "通 · \(via443.detail)" : "不通 · \(via443.detail)")")
+    line("当前 ~/.ssh/config 的 443 段  : \(SshConfig.isEnabled() ? "已启用" : "未启用")")
+
+    if !direct.ok, via443.ok, !SshConfig.isEnabled() {
+        line("")
+        line("建议：malu ssh --over443    # 让 git 走 443，不受节点是否开放 22 影响")
+    }
+    return direct.ok ? 0 : (via443.ok ? 0 : 1)
 }
 
 func defaultRoots() -> [String] {
@@ -304,7 +352,7 @@ case "apply":
     }
 case "show":    code = cmdShow()
 case "restore": code = cmdRestore()
-case "ssh":     code = cmdSsh()
+case "ssh":     code = cmdSsh(over443: args.contains("--over443"), restore: args.contains("--restore"))
 case "git":     code = cmdGit(fix: args.contains("--fix"), path: strArg(args, "--path"))
 case "watch":   code = cmdWatch(interval: TimeInterval(intArg(args, "--interval", default: 300)))
 case "version", "--version", "-v": line("码路 malu \(version)")
