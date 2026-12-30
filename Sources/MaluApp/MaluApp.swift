@@ -1,6 +1,9 @@
 import SwiftUI
 import AppKit
+import Combine
 import MaluCore
+
+// MARK: - 状态
 
 final class StatusStore: ObservableObject {
     @Published var statusLine: String = "未检查"
@@ -21,6 +24,7 @@ final class StatusStore: ObservableObject {
             lines.append("解析: " + (d.resolvedIPs.isEmpty ? "失败" : d.resolvedIPs.joined(separator: ", ")))
             lines.append("速度: " + (d.httpOK ? d.httpSpeedText : "打不开"))
             lines.append("SSH : " + (d.sshOK ? "通（\(d.sshDetail)）" : "不通"))
+            if SshConfig.isEnabled() { lines.append("SSH 443 通道: 已启用") }
             if d.hostsStale { lines.append("⚠︎ hosts 未被系统重读") }
             if let e = d.edgeDoH, e != "off" { lines.append("⚠︎ Edge 安全 DNS 开着") }
             for i in d.issues { lines.append("· " + i) }
@@ -47,7 +51,7 @@ final class StatusStore: ObservableObject {
                     self.healthy = false
                     if s.ok {
                         self.statusLine = "HTTPS 不可用，但 SSH 通"
-                        self.detail = "22 端口正常（\(s.detail)）。\n换 IP 没用，点「切换 remote 到 SSH」。"
+                        self.detail = "22 端口正常（\(s.detail)）。\n换 IP 没用，点「切换 remote 到 SSH」或配 443 通道。"
                     } else {
                         self.statusLine = "全部候选不可用"
                         self.detail = "HTTPS 和 SSH 都不通，是网络侧整体阻断。\n建议重连热点后再试。"
@@ -55,9 +59,15 @@ final class StatusStore: ObservableObject {
                 }
                 return
             }
+            let has22 = Ports.open(best.ip, 22)
             DispatchQueue.main.async {
                 self.statusLine = "写入 \(best.ip)…"
-                self.detail = "选中 \(best.ip)\n延迟 \(best.latencyText)  吞吐 \(best.speedText)\n请在弹窗里输入管理员密码"
+                var d = "选中 \(best.ip)\n延迟 \(best.latencyText)  吞吐 \(best.speedText)"
+                if !has22 && !SshConfig.isEnabled() {
+                    d += "\n⚠︎ 该节点没开 22：写完先执行 malu ssh --over443"
+                }
+                d += "\n请在弹窗里输入管理员密码"
+                self.detail = d
             }
             do {
                 try Applier.apply(ip: best.ip)
@@ -86,7 +96,6 @@ final class StatusStore: ObservableObject {
     }
 
     /// 把 ~/Doubao 下还在走 https://github.com 的 remote 换成 SSH。
-    /// 只在 22 端口通的时候才动手；改动前后 URL 全打印，便于回滚。
     func fixRemotes() {
         guard !busy else { return }
         busy = true
@@ -102,11 +111,11 @@ final class StatusStore: ObservableObject {
                 }
                 return
             }
-            if !SshProbe.check().ok {
+            if !SshProbe.check().ok, !SshConfig.isEnabled() {
                 DispatchQueue.main.async {
                     self.busy = false
                     self.statusLine = "SSH 不通，先别切"
-                    self.detail = "22 端口不通，切过去也推不上。"
+                    self.detail = "22 端口不通，切过去也推不上。\n先 malu ssh --over443。"
                 }
                 return
             }
@@ -130,6 +139,44 @@ final class StatusStore: ObservableObject {
         NSWorkspace.shared.open(URL(fileURLWithPath: "/etc/hosts"))
     }
 }
+
+// MARK: - 菜单栏图标
+
+/// 正常时在网络图形右下角压一个对勾小角标；有问题用三角，未知用斜线。
+/// 菜单栏只吃模板图，所以自己绘一张，别指望 SwiftUI 的 overlay 会被保留。
+func menuBarImage(_ healthy: Bool?) -> NSImage {
+    let base: String
+    let badge: String?
+    switch healthy {
+    case .some(true):
+        base = "network"; badge = "checkmark"
+    case .some(false):
+        base = "exclamationmark.triangle"; badge = nil
+    case .none:
+        base = "network.slash"; badge = nil
+    }
+
+    let size = NSSize(width: badge == nil ? 18 : 24, height: 18)
+    let image = NSImage(size: size, flipped: false) { _ in
+        let cfg = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+        if let symbol = NSImage(systemSymbolName: base, accessibilityDescription: nil)?
+            .withSymbolConfiguration(cfg) {
+            let h = symbol.size.height
+            symbol.draw(in: NSRect(x: 0, y: (size.height - h) / 2, width: symbol.size.width, height: h))
+        }
+        if let badge = badge,
+           let mark = NSImage(systemSymbolName: badge, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 7, weight: .heavy)) {
+            let side: CGFloat = 9
+            mark.draw(in: NSRect(x: size.width - side, y: 0.5, width: side, height: side))
+        }
+        return true
+    }
+    image.isTemplate = true
+    return image
+}
+
+// MARK: - 弹窗内容
 
 struct ContentView: View {
     @ObservedObject var store: StatusStore
@@ -171,28 +218,60 @@ struct ContentView: View {
         }
         .padding(12)
         .frame(width: 340)
-        .onAppear { store.runCheck() }
+    }
+}
+
+// MARK: - 入口
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var item: NSStatusItem!
+    private let popover = NSPopover()
+    private let store = StatusStore()
+    private var cancellable: AnyCancellable?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = item.button {
+            button.image = menuBarImage(store.healthy)
+            button.imagePosition = .imageOnly
+            button.toolTip = "码路 · GitHub 通路"
+            button.action = #selector(togglePopover)
+            button.target = self
+        }
+
+        popover.behavior = .transient
+        popover.animates = false
+        popover.contentViewController = NSHostingController(rootView: ContentView(store: store))
+
+        // 用 Combine 盯 healthy：状态一变就重画角标，不依赖 SwiftUI 标签的重绘时机
+        cancellable = store.$healthy
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] healthy in
+                self?.item.button?.image = menuBarImage(healthy)
+            }
+
+        store.runCheck()
+    }
+
+    @objc private func togglePopover() {
+        guard let button = item.button else { return }
+        if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+        }
     }
 }
 
 @main
-struct MaluApp: App {
-    @StateObject private var store = StatusStore()
+enum AppMain {
+    static let delegate = AppDelegate()
 
-    var body: some Scene {
-        MenuBarExtra {
-            ContentView(store: store)
-        } label: {
-            Image(systemName: iconName)
-        }
-        .menuBarExtraStyle(.window)
-    }
-
-    private var iconName: String {
-        switch store.healthy {
-        case .some(true): return "network"
-        case .some(false): return "exclamationmark.triangle"
-        case .none: return "network.slash"
-        }
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.delegate = delegate
+        app.run()
     }
 }
