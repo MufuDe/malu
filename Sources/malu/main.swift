@@ -1,7 +1,7 @@
 import Foundation
 import MaluCore
 
-let version = "1.2.0"
+let version = "1.2.1"
 
 func line(_ s: String = "") { print(s) }
 func pad(_ s: String, _ n: Int) -> String {
@@ -16,10 +16,12 @@ func usage() {
     用法:
       malu net                 看当前是什么网（热点/Wi-Fi/有线/门户/VPN）以及该走哪条路
       malu check               体检：网络类型 / 解析 / hosts 是否被系统重读 / 实测速度 / Edge DoH / 22 端口
-      malu speed [--timeout N] 串行测所有候选 IP，只测不写
+      malu speed [--timeout N] [--force]
+                               串行测所有候选 IP，只测不写（同一条网 45 分钟内已有结论会直接跳过）
       malu fix [--timeout N] [--force]
                                测速 → 写最快的 IP → 重启解析 → 验证（弹一次管理员密码）
                                热点/门户/VPN 下会先拦住你，--force 才硬测
+                               同一条网 45 分钟内已判定「443 全断」时直接给结论、顺手清掉失效的旧 IP
       malu apply --ip 1.2.3.4  直接指定 IP 写入
       malu show                打印 malu 管理的 hosts 段与当前解析
       malu restore             删掉 malu 段并恢复被停用的旧记录
@@ -126,18 +128,35 @@ func cmdCheck() -> Int32 {
     return 1
 }
 
-func cmdSpeed(timeout: TimeInterval) -> Int32 {
+func cmdSpeed(timeout: TimeInterval, force: Bool = false) -> Int32 {
+    let np = NetworkProfile.detect()
+    let fp = NetMemory.fingerprint(np)
+    if !force, let lesson = NetMemory.lesson(for: np), lesson.verdict != "ok443" {
+        line("网络：\(np.summary)")
+        line("不用测了：\(NetMemory.describe(lesson)) → \(NetMemory.verdictText[lesson.verdict] ?? lesson.verdict)。")
+        line("强制重测：malu speed --force")
+        return 1
+    }
     let ips = Candidates.all()
     line("串行测速 \(ips.count) 个候选（每个最多 \(Int(timeout))s，热点请别同时下载）…")
     let results = Prober.probeAll(ips, timeout: timeout) { printProbe($0) }
     line("")
     guard let best = results.first(where: { $0.ok }) else {
         let s = SshProbe.check()
+        NetMemory.record(NetLesson(
+            fingerprint: fp, label: np.summary, measuredAt: Date(),
+            verdict: s.ok ? "block443" : "blocked", bestIP: nil, usableIPs: [],
+            note: s.ok ? "\(results.count) 个候选的 443 全不通，SSH 通" : "443 与 SSH 都不通"))
         line("没有可用的 HTTPS 节点。")
         line(s.ok ? "但 22 端口通（\(s.detail)）→ 走 SSH：`malu git --fix`"
                   : "22 端口也不通（\(s.detail)）→ 是网络整体阻断，换网络比改 hosts 有效。")
         return 1
     }
+    NetMemory.record(NetLesson(
+        fingerprint: fp, label: np.summary, measuredAt: Date(),
+        verdict: "ok443", bestIP: best.ip,
+        usableIPs: results.filter { $0.ok }.map(\.ip),
+        note: "\(best.ip) 可用"))
     line("最快：\(best.ip)  延迟 \(best.latencyText)  吞吐 \(best.speedText)")
     let current = HostsFile().currentManagedIP()
     if current == best.ip {
@@ -148,10 +167,52 @@ func cmdSpeed(timeout: TimeInterval) -> Int32 {
     return 0
 }
 
+/// 把 hosts 里 malu 自己写、但此刻已经不通的条目清掉（不复活旧记录）。
+/// 死 IP 留在 hosts 里不是"没用"，是**有害**：浏览器每访问一次都要先白等一轮超时。
+/// force = true 时不再单独探测，直接清（调用方已经确认整条路径打不开了）。
+@discardableResult
+func cleanDeadManaged(force: Bool = false, hosts: HostsFile = HostsFile()) -> Bool {
+    guard let cur = hosts.currentManagedIP() else { return false }
+    let p = Prober.probe(ip: cur, timeout: 5)
+    guard force || !p.ok else { return false }
+    line("   顺手清掉 hosts 里已经失效的 \(cur)（\(p.ok ? "实测劣化" : "443 不通：\(p.note)")）…")
+    do {
+        try Applier.clearManaged(hosts: hosts)
+        line("   已清 ✓ 系统解析会退回公网 DNS（旧内容在 /etc/hosts.malu.bak.*）")
+        return true
+    } catch {
+        line("   清理没成功：\(error.localizedDescription)")
+        return false
+    }
+}
+
 func cmdFix(timeout: TimeInterval, dryRun: Bool, force: Bool = false) -> Int32 {
     let np = NetworkProfile.detect()
     let advice = NetworkStrategy.advise(np)
+    let fp = NetMemory.fingerprint(np)
     line("网络：\(np.summary)")
+
+    // 先翻这台机器在这条网上的历史结论：443 全断的网，测速只是陪跑，白花两分钟和一次密码。
+    if !force, let lesson = NetMemory.lesson(for: np), lesson.verdict != "ok443" {
+        let verdict = NetMemory.verdictText[lesson.verdict] ?? lesson.verdict
+        line("")
+        line("不用测了：\(NetMemory.describe(lesson)) → \(verdict)。")
+        line(lesson.verdict == "block443"
+             ? "hosts 写哪个 IP 都一样不通，能干活的是 SSH。"
+             : "443 与 SSH 都不通，是这条网整体够不到 GitHub，换网络再说。")
+        if !dryRun { cleanDeadManaged() }
+        let s = SshProbe.check()
+        if s.ok {
+            line("")
+            line("22 端口通（\(s.detail)）→ 两步收工：")
+            line("  malu ssh --over443   # 节点没开 22 时让 git 走 443 通道")
+            line("  malu git --fix       # remote 换成 git@github.com:")
+        }
+        line("")
+        line("想无视这条记录重新测：malu fix --force")
+        return 1
+    }
+
     if advice.skipHostsProbing && !force && !dryRun {
         line("先说方向：\(advice.headline)")
         for n in advice.notes { line("  · \(n)") }
@@ -178,12 +239,22 @@ func cmdFix(timeout: TimeInterval, dryRun: Bool, force: Bool = false) -> Int32 {
     guard let best = results.first(where: { $0.ok }) else {
         line("")
         let s = SshProbe.check()
+        NetMemory.record(NetLesson(
+            fingerprint: fp, label: np.summary, measuredAt: Date(),
+            verdict: s.ok ? "block443" : "blocked", bestIP: nil, usableIPs: [],
+            note: s.ok ? "\(results.count) 个候选的 443 全不通，SSH 通" : "443 与 SSH 都不通"))
+        line("判定：\(results.count) 个候选的 443 全都不通 —— 这条网对 github.com:443 是整段阻断。")
+        line("这不是「挑错了 IP」，换 IP 无从下手，hosts 也不该继续占着位置。")
+        cleanDeadManaged()
+        line("")
         if s.ok {
-            line("没有可用的 HTTPS 节点，但 22 端口通（\(s.detail)）。")
-            line("换 IP 没用 —— 直接走 SSH：malu git --fix")
+            line("22 端口通（\(s.detail)）→ 两步收工：")
+            line("  malu ssh --over443   # 节点没开 22 时让 git 走 443 通道")
+            line("  malu git --fix       # remote 换成 git@github.com:")
         } else {
-            line("HTTPS 与 SSH 都不通：当前网络整体封住了 GitHub，hosts 无从下手。")
+            line("HTTPS 与 SSH 都不通：是这条网整体够不到 GitHub，换网络比改 hosts 有效。")
         }
+        line("结论已按「网络指纹」记住，45 分钟内再跑 fix 会直接跳过测速。")
         return 1
     }
     line("")
@@ -228,8 +299,37 @@ func cmdFix(timeout: TimeInterval, dryRun: Bool, force: Bool = false) -> Int32 {
         for s in d.issues { line("   · \(s)") }
     }
     line("")
-    line(d.httpOK ? "完成。" : "hosts 已更新但访问仍未恢复：问题在网络侧，不在 hosts。")
-    return d.httpOK ? 0 : 1
+    if d.httpOK {
+        NetMemory.record(NetLesson(
+            fingerprint: fp, label: np.summary, measuredAt: Date(),
+            verdict: "ok443", bestIP: finalIP,
+            usableIPs: results.filter { $0.ok }.map(\.ip),
+            note: "\(finalIP) 可用"))
+        line("完成。")
+        return 0
+    }
+
+    // 写进去了却依然打不开：这个 IP 此刻不可用，留在 hosts 里就是"每次访问先白等一轮超时"。
+    // 宁可退回系统 DNS，也不要把死地址钉住 —— 这是 1.2.1 补的。
+    let s = SshProbe.check()
+    NetMemory.record(NetLesson(
+        fingerprint: fp, label: np.summary, measuredAt: Date(),
+        verdict: s.ok ? "block443" : "blocked", bestIP: nil,
+        usableIPs: results.filter { $0.ok }.map(\.ip),
+        note: s.ok ? "写入后仍打不开，443 实质不可用，SSH 通" : "443 与 SSH 都不通"))
+    line("hosts 已更新但访问仍未恢复：问题在网络侧，不在 hosts。")
+    line("这条网的 IP 是忽通忽断的，测速那一秒能通不代表能用。")
+    cleanDeadManaged(force: true)
+    line("")
+    if s.ok {
+        line("22 端口通（\(s.detail)）→ 别再追 IP 了，两步收工：")
+        line("  malu ssh --over443")
+        line("  malu git --fix")
+    } else {
+        line("SSH 也不通：换一条网比继续调 hosts 有效。")
+    }
+    line("结论已按网络记住，45 分钟内再跑 fix 直接给结论、不再花时间测速。")
+    return 1
 }
 
 func cmdShow() -> Int32 {
@@ -478,7 +578,8 @@ var code: Int32 = 0
 
 switch cmd {
 case "check":  code = cmdCheck()
-case "speed":  code = cmdSpeed(timeout: TimeInterval(intArg(args, "--timeout", default: 10)))
+case "speed":  code = cmdSpeed(timeout: TimeInterval(intArg(args, "--timeout", default: 10)),
+                               force: args.contains("--force"))
 case "net":    code = cmdNet()
 case "fix":    code = cmdFix(timeout: TimeInterval(intArg(args, "--timeout", default: 10)),
                              dryRun: args.contains("--dry-run"),

@@ -93,6 +93,21 @@ public struct HostsFile {
         return out.joined(separator: "\n") + "\n"
     }
 
+    /// 只删掉 malu 段，**不**恢复被停用的旧行。
+    ///
+    /// 用于「这个 IP 已经失效了，留着它只会让访问白等超时」的场景：
+    /// 恢复旧行（restored）会把当年那条手写记录放回来，等于又把死 IP 钉上；
+    /// 而完全不动又会让 mDNSResponder 继续解析到死地址。所以走"清空但不复活"。
+    public func cleared() throws -> String {
+        var lines = try readLines()
+        if let b = lines.firstIndex(of: Self.beginMarker),
+           let e = lines.firstIndex(of: Self.endMarker), b <= e {
+            lines.removeSubrange(b...e)
+        }
+        while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
     /// 去掉 malu 段，并把被停用的旧行恢复。
     public func restored() throws -> String {
         var lines = try readLines()

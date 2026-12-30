@@ -338,6 +338,20 @@ public enum Diagnostics {
             d.issues.append("hosts 写的是 \(managed)，系统实际解析成 \(d.resolvedIPs.joined(separator: ", "))")
             d.hints.append("同样要 killall -9 mDNSResponder；浏览器内不一致就去 edge://net-internals/#dns 点 Clear host cache。")
         }
+        // 托管 IP 自己还活着吗？这是"越用越慢、明明写了却打不开"的头号原因：
+        // 地址早死了，mDNSResponder 照样把它发给浏览器，每次访问都先白等一轮超时。
+        if !d.httpOK, let managed = d.hostsManagedIP {
+            let p = Prober.probe(ip: managed, timeout: 5)
+            if !p.ok {
+                d.issues.append("hosts 里 malu 写的 \(managed) 已失效（443 不通：\(p.note)），留着只会让访问白等超时")
+                d.hints.append("跑 `malu fix` 换一个；只想先不卡就用 `malu restore` 清掉托管段，让系统自己解析。")
+            } else {
+                // 更阴的一种：单独测那一刻能通，走系统路径却打不开 —— IP 在忽通忽断的劣化状态。
+                // 用户感受就是"时快时慢、刚修好又坏了"，其实这个地址早该换了。
+                d.issues.append("hosts 指向的 \(managed) 正在忽通忽断（单独测 \(p.speedText) 能通，实际访问却失败）")
+                d.hints.append("这种 IP 已经劣化，`malu fix` 会换；不想再折腾就 `malu restore` 清掉托管段，直连系统 DNS。")
+            }
+        }
         // 只在真访问不通时才把"托管记录缺失"当问题：手写 hosts 且用得好，不该报警。
         if d.hostsManagedIP == nil, !d.httpOK {
             d.issues.append("hosts 里没有 malu 管理的 github.com 记录")
@@ -428,6 +442,11 @@ public enum Applier {
 
     public static func restore(hosts: HostsFile = HostsFile()) throws {
         try write(try hosts.restored(), label: "restore")
+    }
+
+    /// 清掉 malu 段但不复活旧记录：当前 IP 已失效时用，避免"钉在死地址上白等超时"。
+    public static func clearManaged(hosts: HostsFile = HostsFile()) throws {
+        try write(try hosts.cleared(), label: "clear")
     }
 
     /// 写完立刻验证：系统解析有没有跟上。（不需要 root）

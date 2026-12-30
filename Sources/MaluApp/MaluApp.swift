@@ -63,6 +63,30 @@ final class StatusStore: ObservableObject {
             // 先认清是什么网：热点/门户/VPN 下测速换 IP 是白折腾，直接给方向，省两分钟和一次密码
             let np = NetworkProfile.detect()
             let advice = NetworkStrategy.advise(np)
+            // 再翻这台机器在这条网上的历史结论：45 分钟内 443 全断的网，不必再测一遍
+            if let lesson = NetMemory.lesson(for: np), lesson.verdict != "ok443" {
+                let s = SshProbe.check()
+                var cleaned = false
+                if let cur = HostsFile().currentManagedIP(), !Prober.probe(ip: cur, timeout: 5).ok {
+                    cleaned = (try? Applier.clearManaged()) != nil
+                }
+                DispatchQueue.main.async {
+                    self.busy = false
+                    self.networkLine = np.summary
+                    self.healthy = false
+                    self.statusLine = lesson.verdict == "block443" ? "443 全断，SSH 可用" : "这条网够不到 GitHub"
+                    var d = "网络：\(np.summary)\n"
+                    d += NetMemory.describe(lesson) + "。\n"
+                    d += lesson.verdict == "block443"
+                        ? "443 写哪个 IP 都一样不通，能干活的是 SSH。"
+                        : "443 与 SSH 都不通，换一条网再说。"
+                    if cleaned { d += "\n已顺手清掉 hosts 里失效的旧 IP（不再白等超时）。" }
+                    if s.ok { d += "\n22 端口通（\(s.detail)）→ 点下面的「切换 remote 到 SSH」。" }
+                    d += "\n想无视这条记录重测：命令行 malu fix --force"
+                    self.detail = d
+                }
+                return
+            }
             if advice.skipHostsProbing {
                 let httpNow = Diagnostics.quickHTTPS()
                 let ssh = advice.preferSSH ? SshProbe.check() : nil
@@ -89,15 +113,28 @@ final class StatusStore: ObservableObject {
             let results = Prober.probeAll(Candidates.all(), timeout: 8)
             guard let best = results.first(where: { $0.ok }) else {
                 let s = SshProbe.check()
+                NetMemory.record(NetLesson(
+                    fingerprint: NetMemory.fingerprint(np), label: np.summary, measuredAt: Date(),
+                    verdict: s.ok ? "block443" : "blocked", bestIP: nil, usableIPs: [],
+                    note: s.ok ? "\(results.count) 个候选的 443 全不通，SSH 通" : "443 与 SSH 都不通"))
+                // 死 IP 留在 hosts 里只会让每次访问先白等一轮超时，顺手清掉
+                var cleaned = false
+                if let cur = HostsFile().currentManagedIP(), !Prober.probe(ip: cur, timeout: 5).ok {
+                    cleaned = (try? Applier.clearManaged()) != nil
+                }
                 DispatchQueue.main.async {
                     self.busy = false
                     self.healthy = false
                     if s.ok {
-                        self.statusLine = "HTTPS 不可用，但 SSH 通"
-                        self.detail = "22 端口正常（\(s.detail)）。\n换 IP 没用，点「切换 remote 到 SSH」或配 443 通道。"
+                        self.statusLine = "443 全断，SSH 可用"
+                        var d = "\(results.count) 个候选的 443 全都不通 —— 这条网对 github.com 整段封了 443，换 IP 无从下手。"
+                        if cleaned { d += "\n已顺手清掉 hosts 里失效的旧 IP（不再白等超时）。" }
+                        d += "\n22 端口正常（\(s.detail)）。\n点「切换 remote 到 SSH」，日常推送交给 SSH。"
+                        d += "\n这个结论已按网络记住，45 分钟内点修复会直接给结论、不再测速。"
+                        self.detail = d
                     } else {
-                        self.statusLine = "全部候选不可用"
-                        self.detail = "HTTPS 和 SSH 都不通，是网络侧整体阻断。\n建议重连热点后再试。"
+                        self.statusLine = "网络整体阻断"
+                        self.detail = "HTTPS 和 SSH 都不通，是网络侧整体阻断。\n建议换一条网，改 hosts 解决不了。"
                     }
                 }
                 return
@@ -125,13 +162,29 @@ final class StatusStore: ObservableObject {
                 }
                 let v = Applier.verify(expected: finalIP)
                 let d = Diagnostics.diagnose()
+                let ssh = d.httpOK ? nil : SshProbe.check()
+                NetMemory.record(NetLesson(
+                    fingerprint: NetMemory.fingerprint(np), label: np.summary, measuredAt: Date(),
+                    verdict: d.httpOK ? "ok443" : ((ssh?.ok ?? false) ? "block443" : "blocked"),
+                    bestIP: d.httpOK ? finalIP : nil,
+                    usableIPs: results.filter { $0.ok }.map(\.ip),
+                    note: d.httpOK ? "\(finalIP) 可用" : "写入后仍打不开，443 实质不可用"))
+                // 写进去了却打不开：这个 IP 此刻就是死的，留在 hosts 里只会让每次访问白等超时
+                if !d.httpOK { _ = try? Applier.clearManaged() }
                 DispatchQueue.main.async {
                     self.busy = false
                     self.healthy = v.ok && d.httpOK
-                    self.statusLine = (v.ok && d.httpOK) ? "已修复：\(finalIP)" : "写入完成但仍有问题"
+                    self.statusLine = (v.ok && d.httpOK) ? "已修复：\(finalIP)" : "写入后仍打不开"
                     var lines = ["IP: \(finalIP)  速度: \(d.httpOK ? d.httpSpeedText : "打不开")"]
                     if !v.ok {
                         lines.append("解析未更新: " + (v.resolved.isEmpty ? "失败" : v.resolved.joined(separator: ", ")))
+                    }
+                    if !d.httpOK {
+                        lines.append("已清掉这个无效的 IP，退回系统 DNS（不再白等超时）。")
+                        lines.append("这条网的 IP 是忽通忽断的，测速那一秒能通不代表能用。")
+                        if let s = ssh, s.ok {
+                            lines.append("22 端口通（\(s.detail)）→ 点「切换 remote 到 SSH」，别再追 IP。")
+                        }
                     }
                     for i in d.issues { lines.append("· " + i) }
                     self.detail = lines.joined(separator: "\n")
