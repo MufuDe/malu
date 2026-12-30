@@ -54,4 +54,9 @@ echo "==> 校验"
 
 echo "安装完成。"
 echo "  菜单栏：/Applications/码路.app"
-echo "  命令行：/usr/local/bin/malu   （malu check / malu fix）"
+echo "  命令行：/usr/local/bin/malu   （malu start / check / fix）"
+echo
+echo "==> 第一次用，先跑这个（约 10 秒，看清你这条网该怎么处理）"
+/usr/local/bin/malu start || true
+echo
+echo "卸载：sh scripts/uninstall.sh"

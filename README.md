@@ -56,6 +56,25 @@ sh scripts/install.sh
 
 **要给另一台电脑装、或让另一个会话接手**：看 [`docs/接手指引.md`](docs/接手指引.md)——那里有可以直接粘过去的一段话和一条命令。
 
+## 递给别人用之前，这四件事得说清楚
+
+这个项目能给人用，但**只适合会开终端的人**，别当"双击安装的成品软件"推荐出去：
+
+1. **只能自己从官方仓库拿**。许可禁止再分发，所以别把 `.app` 打包发出去；给他这一条命令就行：
+   ```sh
+   curl -fL https://codeload.github.com/MufuDe/malu/tar.gz/refs/heads/main | tar -xz -C /tmp && sh /tmp/malu-main/scripts/bootstrap.sh
+   ```
+2. **要先有编译工具**：`xcode-select -p` 有输出才装得下，没有就先 `xcode-select --install`（几百 MB）。
+3. **必须输一次管理员密码**：它要写 `/etc/hosts`。不给密码就装不上 —— 这是刻意的，程序不常驻 root。
+4. **只有 macOS 13+，只接管 `github.com`**。Windows 用不了；raw / CDN 那些域名本来就不是 hosts 能救的。
+
+还有两点要知道：
+
+- **不提供预编译包**，是故意的：本项目用 ad-hoc 签名（没有 Apple 开发者证书），打包出去会被 Gatekeeper 拒（`spctl` 直接 `rejected`），反而制造"打不开"的假故障。自己编译的产物在本地不带隔离属性，双击就能开。
+- **卸载**：`sh scripts/uninstall.sh`（弹两次密码：一次恢复 hosts，一次删程序）。只想恢复 hosts、保留程序：`malu restore`。
+
+装完让他直接跑 **`malu start`**：它会认出这条网属于哪一类、443 通不通、下一步该敲什么，不用读文档。
+
 ## 用法
 
 ```sh

@@ -15,6 +15,7 @@ func usage() {
 
     用法:
       malu net                 看当前是什么网（热点/Wi-Fi/有线/门户/VPN）以及该走哪条路
+      malu start               第一次用就跑它：认出你的网、判断 443 通不通、直接告诉你下一步敲什么
       malu check               体检：网络类型 / 解析 / hosts 是否被系统重读 / 实测速度 / Edge DoH / 22 端口
       malu speed [--timeout N] [--force]
                                串行测所有候选 IP，只测不写（同一条网 45 分钟内已有结论会直接跳过）
@@ -86,6 +87,58 @@ func cmdNet() -> Int32 {
     line("· \(a.headline)")
     for n in a.notes { line("· \(n)") }
     return 0
+}
+
+func cmdStart() -> Int32 {
+    line("=== 码路 · 第一次用 ===")
+    let np = NetworkProfile.detect()
+    var net = np.summary
+    if np.captivePortal { net += " · 有强制门户" }
+    if np.vpnActive { net += " · VPN 接管中" }
+    if np.proxied { net += " · 代理开着" }
+    line("你的网络：" + net)
+    line("")
+
+    let httpOK = Diagnostics.quickHTTPS()
+    let ssh = SshProbe.check()
+    line("github.com 的 443 ：" + (httpOK ? "现在通" : "现在不通"))
+    line("git 走 SSH       ：" + (ssh.ok ? "通（\(ssh.detail)）" : "不通（\(ssh.detail)）"))
+    line("")
+
+    if httpOK {
+        line("结论：现在能正常访问，什么都不用改。")
+        line("")
+        line("想让它以后自动挑最快的节点、慢的时候自动换：")
+        line("  malu fix              # 测速 + 写 hosts，弹一次管理员密码")
+        line("菜单栏点「码路」随时看状态：正常是对勾角标，有问题变三角。")
+        return 0
+    }
+
+    if ssh.ok {
+        line("结论：网页打不开，但推送不受影响 —— 交给 SSH 就行。")
+        line("")
+        line("两条命令收工：")
+        line("  malu ssh --over443    # 万一节点没开 22，让 git 改走 443 通道")
+        line("  malu git --fix        # 把 https://github.com 的 remote 换成 SSH")
+        line("")
+        line("还想试试换 IP 能不能救网页：malu fix（不行它会自己判定并收手）")
+        line("")
+        line("为什么两台电脑表现不一样：每台机器所在网络对 443 的封锁程度不同，")
+        line("这条网如果把 443 整段掐掉，换哪个 IP 都一样，SSH 才是路。")
+        return 0
+    }
+
+    let advice = NetworkStrategy.advise(np)
+    line("结论：\(advice.headline)")
+    for n in advice.notes { line("  · \(n)") }
+    line("")
+    line("下一步：")
+    if advice.skipHostsProbing {
+        line("  先把网络本身弄通（过登录页 / 关掉 VPN 或代理 / 换一条网），再跑 malu check 看。")
+    } else {
+        line("  跑 malu fix 试一次；还不行就 malu check 看具体卡在哪。")
+    }
+    return 1
 }
 
 func cmdCheck() -> Int32 {
@@ -577,6 +630,7 @@ let cmd = args.first ?? "help"
 var code: Int32 = 0
 
 switch cmd {
+case "start":  code = cmdStart()
 case "check":  code = cmdCheck()
 case "speed":  code = cmdSpeed(timeout: TimeInterval(intArg(args, "--timeout", default: 10)),
                                force: args.contains("--force"))

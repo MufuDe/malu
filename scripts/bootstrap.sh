@@ -75,9 +75,6 @@ fi
 say "编译并安装（会弹一次管理员密码）"
 sh "$DEST/scripts/install.sh"
 
-say "自检"
-/usr/local/bin/malu net || true
-echo
-/usr/local/bin/malu check || true
-echo
-say "装好了。菜单栏多一个地球图标，正常时右下角带对勾。"
+say "装好了。菜单栏多一个图标：正常是对勾角标，有问题变三角。"
+echo "  （install.sh 已经在结尾跑过 malu start，照着它的结论做就行）"
+echo "  想复看结论：malu start    体检：malu check    卸载：sh $DEST/scripts/uninstall.sh"
