@@ -420,6 +420,7 @@ struct ContentView: View {
 
             Button("在 Finder 中显示 /etc/hosts") { store.openHosts() }
             Button("检查更新…") { Updater.shared.checkManual() }
+            Button("更新设置…") { Updater.shared.showSettings() }
             Button("退出") { NSApp.terminate(nil) }
 
             Text("版本 " + Updater.shared.currentVersion + " · © 2026 MufuDe · 官方来源 github.com/MufuDe/malu")

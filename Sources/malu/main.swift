@@ -1,7 +1,7 @@
 import Foundation
 import MaluCore
 
-let version = "1.3.0"
+let version = "1.3.1"
 
 func line(_ s: String = "") { print(s) }
 func pad(_ s: String, _ n: Int) -> String {
