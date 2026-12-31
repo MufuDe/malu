@@ -92,6 +92,10 @@ sudo malu watch --interval 300   # 前台守护，劣化自动换（需 root 才
 
 菜单栏三个按钮：**一键修复**（测速 + 换 IP）、**仅体检**、**切换 remote 到 SSH**。
 
+**检查更新**（1.3.0 起）：面板底部「检查更新…」，启动后也会一天静默查一次。
+查到新版会问你要不要「下载并安装」——下载 Malu-<版本>-macos.zip、提权替换
+`/Applications/码路.app` 并同步 `/usr/local/bin/malu`，装完主动重启一次。
+
 自定义候选 IP：`~/.config/malu/candidates.txt`，一行一个，`#` 开头是注释。
 
 ### 熄屏不断网
@@ -166,6 +170,16 @@ malu keepnet on --clamshell  # 叠加：连合盖也不睡（要一次密码，�
 1. **明确判定"443 全断"**：所有候选都失败时不再只说"没有可用节点"，而是直接给结论「这条网对 github.com:443 整段阻断，换 IP 无从下手」，出路指向 `malu ssh --over443` + `malu git --fix`。
 2. **顺手清掉失效的托管 IP**：判定失败时，若 hosts 的 malu 段指向一个 443 不通的地址，自动清掉（且不复活旧的手写记录），让系统退回公网 DNS，至少不再白等超时。`malu check` 也会把这条列为问题。
 3. **按网络指纹记结论**：用「网络类型 + 网关 + /24 + SSID」做指纹，把结果（可用 / 443 全断 / 全不通）记进 `~/.config/malu/network-lessons.json`，有效期 45 分钟。同一条网再点修复直接给结论，省两分钟测速和一次密码；换网（换 Wi-Fi、插网线、开热点）指纹变了自动重测。要无视记录：`--force`。
+
+### 1.3.0：应用内检查更新与一键安装
+
+以前升级只能靠 git pull + 重新 install.sh，换个版本要开终端。1.3.0 把这条链路收进菜单栏：
+
+- **检查更新**：`GET api.github.com/repos/MufuDe/malu/releases`，只认正式版（跳过 draft 与 prerelease），版本号按段比较（`1.3.0 > 1.2.10`）而不是字符串比较；启动后一天最多静默查一次，失败不打扰。
+- **下载并安装**：取 Release 里的 `.zip`（没有才退到 `.dmg`），带进度窗口下载 → 解压 → 一次管理员授权完成「替换 `/Applications/码路.app` + 拷贝 `malu` 到 `/usr/local/bin` + 去掉 quarantine」→ 提示重启，`open -n` 起新进程。
+- **发版流程固化成脚本**：`sh scripts/release.sh` 打出 `dist/Malu-<版本>-macos.zip`（根下就是「码路.app」和「malu」）与 `.sha256`，并打印 `gh release create` 一行命令或网页上传地址。打包逻辑抽到 `scripts/package-app.sh`，与 `install.sh` 共用同一份，保证"装到本机的包"和"发出去的包"完全一致。
+
+没有 Release 时点检查会明确说「还没有发布过版本」，不会假装成功——这在本仓第一次发版前是正常现象。
 
 ### 1.2.2：切 SSH 之前先找得到仓库
 

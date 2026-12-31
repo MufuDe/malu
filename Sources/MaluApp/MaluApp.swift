@@ -419,9 +419,10 @@ struct ContentView: View {
             Divider()
 
             Button("在 Finder 中显示 /etc/hosts") { store.openHosts() }
+            Button("检查更新…") { Updater.shared.checkManual() }
             Button("退出") { NSApp.terminate(nil) }
 
-            Text("© 2026 MufuDe · 官方来源 github.com/MufuDe/malu")
+            Text("版本 " + Updater.shared.currentVersion + " · © 2026 MufuDe · 官方来源 github.com/MufuDe/malu")
                 .font(.system(size: 9))
                 .foregroundColor(.secondary)
         }
@@ -465,6 +466,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.refreshKeepNet()
         startPolling()
         startScreenPolling()
+        // 一天最多静默查一次新版；查不到或没网都不打扰
+        Updater.shared.autoCheckIfDue()
     }
 
     /// 一秒一眼屏幕睡没睡。开销可以忽略，但「亮屏即收」的精度全靠它。
